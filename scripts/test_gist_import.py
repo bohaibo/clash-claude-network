@@ -4,6 +4,7 @@ import io
 import json
 import subprocess
 import time
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -16,6 +17,8 @@ import gist_import
 import gui_server
 import managed_chain
 import mobile_export
+import private_sync
+import direct_bypass
 import test_snapshots
 import update
 
@@ -162,6 +165,111 @@ class GistImportTests(unittest.TestCase):
             return {'proxies': proxies}
         raise AssertionError('Unexpected offline controller request: ' + str(path))
 
+    def test_private_chain_roundtrip_same_link_and_local_transaction(self):
+        source = self.local / 'source-local'
+        password = 'offline-密码-123456'
+        group = direct_bypass.validate_group(dict(id='private-a', name='测试一', enabled=True,
+            processes=['ExampleSync.exe'], domains=['private.example.invalid'], ips=['192.0.2.77'], note='private-note'))
+        other = dict(group, id='other', name='第二组', enabled=False)
+        direct_bypass.save_state({'groups': [group, other]}, source)
+        yaml = self._export_android_from_source('chain')
+        self.assertNotIn(b'private.example.invalid', yaml)
+        self.assertNotIn(b'ExampleSync', yaml)
+        rev = direct_bypass.summarize_state(source)['revision']
+        with self.assertRaises(private_sync.SyncError):
+            private_sync.seal(source, password, 'stale')
+        enc = private_sync.seal(source, password, rev)
+        self.assertNotEqual(enc, private_sync.seal(source, password, rev))
+        source_app = gui_server.App(local=source, open_browser=False, idle_exit=False)
+        plan = source_app.plan()
+        export_id = 'a' * 32
+        source_app.mobile_export_revisions[export_id] = (mobile_export.mobile_scope(plan),
+            mobile_export.mobile_revisions(source, plan, ['android']))
+        android = source / 'mobile-exports' / export_id / mobile_export.FILES['android']
+        android.parent.mkdir(parents=True)
+        android.write_bytes(yaml)
+        gist = {'owner': {'login': 'fixture'}, 'id': 'a'*32, 'public': False,
+                'files': {mobile_export.FILES['android']: {}, private_sync.FILE: {}}}
+        with patch.object(mobile_export, '_gist_api') as api:
+            api.return_value.return_value = gist
+            result = source_app.sync_mobile_gist(dict(id=export_id, platforms=['android'], confirm=True,
+                                                      private_password=password, private_revision=rev, remember_private=True))
+            binding = result['binding']
+            sent = api.return_value.call_args.args[2]
+            self.assertTrue(binding['private_saved'])
+            vault = source_app.upload_vault(plan, binding['url'])
+            self.assertNotIn(password.encode(), vault.read_bytes())
+            self.assertEqual(private_sync.recall(vault)['password'], password)
+            api.return_value.side_effect = [{'login': 'fixture'}, gist, gist]
+            quick = dict(id=export_id, platforms=['android'], confirm=True, gist_url=binding['url'],
+                         private_revision=rev, use_saved_private=True)
+            source_app.sync_mobile_gist(quick)
+            self.assertEqual(api.return_value.call_args.args[0], 'PATCH')
+            self.assertIn(private_sync.FILE, api.return_value.call_args.args[2]['files'])
+            source_app.forget_private({'gist_url': binding['url']})
+            self.assertFalse(vault.exists())
+            with self.assertRaises(gui_server.ApiError):
+                source_app.sync_mobile_gist(quick)
+        self.assertFalse(sent['public'])
+        self.assertNotIn('private-note', json.dumps(sent))
+        self.assertNotIn(password, json.dumps(sent, ensure_ascii=False))
+        enc = sent['files'][private_sync.FILE]['content']
+        self.assertNotIn(password, json.dumps(result, ensure_ascii=False))
+        for key, data in [(password + 'x', enc), (password, enc[:-8] + 'AAAAAAAA')]:
+            with self.assertRaises(private_sync.SyncError):
+                private_sync.preview(self.local, data.encode(), key, True)
+        local_only = dict(other, id='my-local')
+        direct_bypass.save_state({'groups': [local_only]}, self.local)
+        pending, stats = private_sync.preview(self.local, enc.encode(), password, False)
+        self.assertEqual(stats['enabled'], 0)
+        direct_bypass.save_state({'groups': [local_only, other]}, self.local)
+        with self.assertRaises(RuntimeError):
+            private_sync.checked(self.local, pending)
+        app = gui_server.App(local=self.local, open_browser=False, idle_exit=False)
+        with patch.object(gist_import, 'fetch_gist_bytes', side_effect=[yaml, enc.encode()]) as fetch:
+            view = app.preview_gist_import({'gist_url': binding['url'], 'private_password': password,
+                                            'restore_switches': True, 'remember_private': True})
+        self.assertTrue(view['private_saved'])
+        self.assertTrue(fetch.call_args.args[0].endswith('/raw/' + private_sync.FILE))
+        self.assertEqual(view['summary']['private_groups']['updated'], 1)
+        self.assertNotIn('ExampleSync', json.dumps(view))
+        staged = gist_import.load_staged(self.local, view['token'])
+        self.assertNotIn(password, json.dumps(staged, ensure_ascii=False))
+        with patch.object(app, 'configured', return_value=(False, None)), \
+             patch.object(app, 'plan', return_value={}), patch.object(gui_server.threading.Thread, 'start'):
+            job = app.start_job(dict(action='apply', confirm='APPLY', node='Import-Chain', subscription='',
+                region='SG', gist_import=dict(token=view['token'], name='Import-Chain')))
+        folder = app.jobs_dir / job['id']
+        request = json.loads((folder / 'chain-selection.json').read_text(encoding='utf-8'))
+        self.assertNotIn(password, json.dumps(request, ensure_ascii=False))
+        self.assertNotIn('ExampleSync', (folder / 'job.json').read_text(encoding='utf-8'))
+        with patch.object(client, 'api', return_value={}):
+            client.prepare(self.target_root, request['name'], None, 'SG', chain_spec=request)
+            self.assertEqual(len(direct_bypass.load_state(self.local)['groups']), 2)
+            original_write = Path.write_text
+            def fail_once(path, *args, **kwargs):
+                if path == direct_bypass.state_path(self.local):
+                    raise OSError('fixture rollback')
+                return original_write(path, *args, **kwargs)
+            with patch.object(Path, 'write_text', fail_once), self.assertRaisesRegex(OSError, 'fixture rollback'):
+                client.apply_client()
+            self.assertEqual(direct_bypass.load_state(self.local)['groups'], [local_only, other])
+            self.assertEqual(client.load(self.target_root / 'clash-verge.yaml'), {})
+            client.apply_client()
+        self.assertEqual(direct_bypass.load_state(self.local)['groups'], [local_only, other, group])
+        gui_server.atomic_json(folder / 'status.json', {'state': 'success'})
+        fresh = gui_server.App(local=self.local, open_browser=False, idle_exit=False)
+        uid = client.load(self.local / 'plan.json')['subscription_uid']
+        with patch.object(gist_import, 'fetch_gist_bytes', side_effect=[yaml, enc.encode()]):
+            again = fresh.preview_gist_import({'saved_uid': uid, 'use_saved_private': True})
+        self.assertTrue(again['summary']['private_groups']['switches'])
+        fresh.forget_private({'saved_uid': uid})
+        self.assertFalse(private_sync.vault(self.local, binding['url']).exists())
+        runtime = client.load(self.target_root / 'clash-verge.yaml')
+        self.assertIn('PROCESS-NAME,ExampleSync.exe,DIRECT', runtime['rules'])
+        self.assertIn('private.example.invalid', runtime['dns']['fake-ip-filter'])
+        self.assertTrue(runtime['tun']['strict-route'])
+
     def test_url_parsing_and_security_rejections(self):
         gid = 'a' * 32
         commit = 'b' * 40
@@ -193,6 +301,31 @@ class GistImportTests(unittest.TestCase):
                 with self.assertRaises(gist_import.GistImportError) as ctx:
                     gist_import.parse_gist_url(bad)
                 self.assertNotIn(gid, str(ctx.exception))
+
+    def test_stalled_download_returns_before_worker_finishes(self):
+        release = threading.Event()
+        finished = threading.Event()
+
+        def stall(*args):
+            release.wait(5)
+            finished.set()
+            return b'late'
+
+        with patch.object(gist_import, 'DOWNLOAD_SECONDS', 0.05), patch.object(gist_import, '_download_gist', stall):
+            try:
+                with self.assertRaisesRegex(gist_import.GistImportError, '超时'):
+                    gist_import.fetch_gist_bytes('https://gist.githubusercontent.com/example')
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+                self.assertTrue(finished.wait(2))
+
+    def test_expired_download_skips_network(self):
+        with patch.object(client, 'root_path', return_value=self.target_root), \
+             patch.object(gist_import.urllib.request, 'build_opener') as opener:
+            with self.assertRaisesRegex(gist_import.GistImportError, '超时'):
+                gist_import._download_gist('https://gist.githubusercontent.com/example', 0)
+            opener.return_value.open.assert_not_called()
 
     def test_fetch_rejects_cross_host_redirect_oversized_and_404_without_leaking_url(self):
         raw_url = f'https://gist.githubusercontent.com/octo/{"c" * 32}/raw/android-clash-meta.yaml'

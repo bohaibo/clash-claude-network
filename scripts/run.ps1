@@ -12,7 +12,7 @@ $project=Split-Path -Parent $PSScriptRoot
 $local=Join-Path $project '.local';New-Item -Path $local -ItemType Directory -Force | Out-Null
 $env:CCN_OPERATION_ID=[Guid]::NewGuid().ToString('N')
 $env:CCN_OPERATION_ACTION=$Action
-$script:stepClock=$null
+. (Join-Path $PSScriptRoot 'run_progress.ps1')
 function Save-ConfigurationStamp($Record) {
  $Record.network_tested=$false
  $Record.configuration_id=[Guid]::NewGuid().ToString('N')
@@ -21,18 +21,6 @@ function Save-ConfigurationStamp($Record) {
  [ordered]@{configuration_id=$Record.configuration_id;configuration_time=$Record.configuration_time} |
   ConvertTo-Json | Set-Content -LiteralPath ($appliedRecord+'.new') -Encoding UTF8
  Move-Item -LiteralPath ($appliedRecord+'.new') -Destination $appliedRecord -Force
-}
-function Complete-StepTiming([string]$Status){
- if(!$script:stepClock){return}
- $script:stepClock.Stop()
- try{
-  $timing=[ordered]@{stage=('step.'+$script:stepNo);action=$Action;status=$Status;elapsed_ms=[Math]::Round($script:stepClock.Elapsed.TotalMilliseconds,3)}
-  $timingDir=Join-Path $local 'performance'
-  [void][IO.Directory]::CreateDirectory($timingDir)
-  $timingPath=Join-Path $timingDir ($env:CCN_OPERATION_ID+'.'+$PID+'.steps.jsonl')
-  [IO.File]::AppendAllText($timingPath,(($timing | ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
-  Write-GuiEvent 'timing' $timing
- }catch{}finally{$script:stepClock=$null}
 }
 # ---- GUI 事件流 ---------------------------------------------------------
 # 提权后的进程无法把标准输出交回非管理员的界面进程，所以界面通过这个
@@ -47,18 +35,6 @@ if($EventsFile){
  if($eventDir -and !(Test-Path -LiteralPath $eventDir)){New-Item -Path $eventDir -ItemType Directory -Force | Out-Null}
  $env:CCN_EVENTS_FILE=$eventsPath
  $env:PYTHONUNBUFFERED='1'
-}
-$script:eventLock=New-Object object
-function Write-GuiEvent([string]$Type,[System.Collections.IDictionary]$Data){
- if(!$eventsPath){return}
- try{
-  $payload=[ordered]@{type=$Type;time=(Get-Date).ToString('o')}
-  if($Data){foreach($key in @($Data.Keys)){$payload[$key]=$Data[$key]}}
-  $line=($payload | ConvertTo-Json -Compress -Depth 4)
-  [Threading.Monitor]::Enter($script:eventLock)
-  try{[IO.File]::AppendAllText($eventsPath,($line+"`n"),[Text.UTF8Encoding]::new($false))}
-  finally{[Threading.Monitor]::Exit($script:eventLock)}
- }catch{}
 }
 try {
 $envState=$null
@@ -149,35 +125,6 @@ function Show-Snapshots {
  return $list
 }
 
-# ---- 进度显示 ----------------------------------------------------------
-# 每一步开始前打印一次：进度条 + 第几步/共几步 + 这一步在做什么。
-# 步骤标题统一放在 $stepTitles 里，Write-Step 只接收「这一步的说明」，
-# 序号自动递增并从标题表取标题，避免标题表和调用点写歪、对不上号。
-$stepTitles=@()
-$stepNo=0
-function Set-StepPlan([string[]]$titles){$script:stepTitles=@($titles);$script:stepNo=0}
-function Write-Step([string]$note){
- Complete-StepTiming 'passed'
- $script:stepClock=[Diagnostics.Stopwatch]::StartNew()
- $script:stepNo++
- $n=$script:stepNo
- $list=@($script:stepTitles)
- $total=$list.Count
- if($total -lt 1){$total=1}
- $title=if($n -le $list.Count){[string]$list[$n-1]}else{'处理中'}
- $filled=[int]((20*($n-1))/$total)
- $bar=('='*$filled).PadRight(20,'.')
- Write-Host ''
- Write-Host ('  ['+$bar+']  第 '+$n+'/'+$total+' 步  '+$title) -ForegroundColor Cyan
- if($note){Write-Host ('             '+$note)}
- Write-GuiEvent 'step' ([ordered]@{index=$n;total=$total;title=$title;note=$note})
-}
-function Write-Done([string]$text){
- Complete-StepTiming 'passed'
- Write-Host ''
- Write-Host ('  ['+('='*20)+']  '+$text) -ForegroundColor Green
- Write-GuiEvent 'done' ([ordered]@{message=$text})
-}
 function Read-Selection([string]$prompt,[int]$maximum){
  while($true){
   $value=Read-Host ($prompt+'（回车取消）')

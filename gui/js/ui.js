@@ -306,9 +306,36 @@ export function copyText(text, label = '已复制') {
   }
 }
 
+function renderChangePreview(preview) {
+  const panel = el('section', { class: 'change-review', 'aria-label': '本次配置对比' },
+    el('strong', { class: 'change-counts', text: preview.summary }),
+    el('p', { class: 'muted small', text: preview.readTime + ' · 按可比设置统计，实际写入前仍会校验。' }),
+    el('p', { class: 'change-recovery', text: preview.recovery }));
+  if (preview.warning) panel.append(note(preview.warning, 'warn'));
+  for (const status of ['预计变更', '待核实', '一致']) {
+    const items = preview.rows.filter(row => row.status === status);
+    if (!items.length) continue;
+    const table = el('table', { class: 'change-table', 'aria-label': status },
+      el('thead', {}, el('tr', {}, ['设置', '当前', '目标'].map(text => el('th', { scope: 'col', text })))));
+    for (const [group] of preview.groups) {
+      const rows = items.filter(row => row.group === group);
+      if (!rows.length) continue;
+      table.append(el('tbody', {},
+        el('tr', {}, el('th', { colSpan: 3, scope: 'rowgroup', text: group })),
+        rows.map(row => el('tr', {},
+          el('th', { scope: 'row', text: row.label }),
+          el('td', { text: row.current }),
+          el('td', { text: row.desired })))));
+    }
+    panel.append(el('details', { open: status === '预计变更', 'data-change': status },
+      el('summary', { text: status + ' · ' + items.length + ' 项' }), table));
+  }
+  return panel;
+}
+
 export function confirmDialog(options = {}) {
   return new Promise((resolve) => {
-    const dialog = el('dialog', { class: 'modal' });
+    const dialog = el('dialog', { class: options.preview ? 'modal change-modal' : 'modal' });
     let settled = false;
     const finish = (value) => {
       if (settled) return;
@@ -319,10 +346,13 @@ export function confirmDialog(options = {}) {
     };
     const body = el('div', { class: 'modal-body' });
     if (options.description) body.append(el('p', { class: 'modal-description' }, options.description));
+    if (options.preview) body.append(renderChangePreview(options.preview));
     if (options.items && options.items.length) {
-      body.append(el('ul', { class: 'impact-list' }, options.items.map((item) => el('li', {},
+      const impacts = el('ul', { class: 'impact-list' }, options.items.map((item) => el('li', {},
         el('strong', { text: item.title }),
-        item.text ? el('span', { text: item.text }) : null))));
+        item.text ? el('span', { text: item.text }) : null)));
+      body.append(options.preview ? el('details', { class: 'change-impacts' },
+        el('summary', { text: '完整配置会执行的操作' }), impacts) : impacts);
     }
     if (options.note) body.append(note(options.note, options.noteType || 'warn'));
     let checker = null;
@@ -351,7 +381,7 @@ export function confirmDialog(options = {}) {
     dialog.addEventListener('click', (event) => { if (event.target === dialog) finish(false); });
     document.body.append(dialog);
     dialog.showModal();
-    (options.danger ? cancel : confirm).focus();
+    (options.danger || options.requireCheck ? cancel : confirm).focus();
   });
 }
 

@@ -21,6 +21,7 @@ export function render(ctx) {
         row.status === 'failed' && row.retryable === false && !row.kind ? ui.el('span', {class: 'muted small', text: '该记录缺少原活动配置，无法安全重试。'}) : null,
         (row.retryable ?? row.status === 'failed') ? ui.button('重试本次恢复', {variant: 'ink', disabled: ctx.busy,
           onClick: () => retryDrill(ctx, row.id)}) : null)))));
+  root.append(maintenanceCard(ctx));
   root.append(lastRunCard(ctx));
   root.append(verificationCard(ctx));
   const inline = document.createElement('div');
@@ -31,6 +32,132 @@ export function render(ctx) {
   root.append(logListCard(ctx, inline));
   if (state.reconfigure_runs?.length) root.append(reconfigureCard(ctx));
   return root;
+}
+
+const storage = { data: null, preview: null, days: 30, category: 'performance', action: '',
+  busy: false, message: '', tone: 'info' };
+
+function refreshStorage(ctx) {
+  const host = document.getElementById('local-maintenance');
+  if (host) host.replaceWith(maintenanceCard(ctx));
+}
+
+function cleanupBlocked(ctx) {
+  const op = ctx.state.operation || {};
+  return Boolean(ctx.busy || op.job || op.settings_busy || ui.recoveryLabel(op));
+}
+
+async function maintain(ctx, action) {
+  if (storage.busy || (action === 'clean' && cleanupBlocked(ctx))) return;
+  const preview = storage.preview;
+  if (action === 'clean' && !preview?.token) return;
+  storage.busy = true;
+  storage.message = '';
+  refreshStorage(ctx);
+  try {
+    if (action === 'clean') {
+      const ok = await ctx.confirm({
+        title: '永久删除预览中的文件？',
+        description: '仅清理本次列出的 ' + preview.files.length + ' 个文件，共 ' + ui.formatBytes(preview.size) + '。删除后无法从回收站还原。',
+        note: '已保留首次基线、全部快照、恢复事务和配置文件。若候选内容改变，需重新预览。',
+        danger: true, confirmText: '确认永久删除', requireCheck: '我已检查文件清单，确认删除。',
+      });
+      if (!ok || cleanupBlocked(ctx)) return;
+    }
+    storage.preview = null;
+    const request = payload => ctx.api.post('/api/maintenance', payload, {timeout: 120000});
+    if (action === 'preview') {
+      storage.preview = await request({action, category:storage.category, days:storage.days});
+    } else {
+      if (action === 'clean') {
+        const result = await request({action, token:preview.token, confirm:'CLEAN'});
+        storage.message = '已删除 ' + result.count + ' 个文件，共 ' + ui.formatBytes(result.size) +
+          (result.incomplete ? '。部分文件变化或被占用，已停止，请重新预览。' : '。');
+        storage.tone = result.incomplete ? 'warn' : 'ok';
+        storage.data = null;
+        ctx.refresh?.();
+      }
+      storage.data = await request({action:'inspect'});
+      if (!storage.data.performance.rows.some(row => row.action === storage.action)) storage.action = '';
+    }
+  } catch (error) {
+    storage.message += error.message || '本地维护未完成，请重新扫描。';
+    storage.tone = 'bad';
+  } finally {
+    storage.busy = false;
+    refreshStorage(ctx);
+  }
+}
+
+function timingPanel(ctx, perf) {
+  const actions = [...new Set(perf.rows.map(row => row.action))];
+  const rows = perf.rows.filter(row => !storage.action || row.action === storage.action);
+  const time = ms => ms < 1000 ? Number(ms.toFixed(1)) + ' ms' : (ms / 1000).toFixed(2) + ' 秒';
+  const max = rows[0]?.mean || 1;
+  return ui.el('section', {class:'storage-section'},
+    ui.el('div', {class:'storage-heading'},
+      ui.el('h3', {text:'性能统计'}),
+      actions.length ? ui.select([{value:'',label:'全部操作'}, ...actions.map(value=>({value,label:value}))],
+        storage.action, value=>{storage.action=value;refreshStorage(ctx);},
+        {'aria-label':'按操作筛选性能统计',disabled:storage.busy}) : null),
+    ui.el('p', {class:'muted small', text:'样本覆盖 ' + perf.operations + ' 个操作编号、' + perf.samples +
+      ' 条阶段记录。按平均耗时排序，P95 表示 95% 的样本耗时不超过该值。并行和嵌套阶段不能相加。'}),
+    perf.invalid || perf.limited ? ui.note('已跳过 ' + perf.invalid + ' 条无效记录或不可读文件。统计最多读取最近 500 个文件和 20,000 条记录。','warn') : null,
+    rows.length ? ui.el('div', {class:'timing-scroll',tabindex:'0'},
+      ui.el('table', {class:'timing-table','aria-label':'本机阶段耗时和失败率'},
+        ui.el('thead', {},ui.el('tr',{},['操作与阶段','样本','平均耗时','P95','失败率','取消'].map(text=>ui.el('th',{scope:'col',text})))),
+        ui.el('tbody', {},rows.map(row=>ui.el('tr',{},
+          ui.el('th',{scope:'row'},ui.el('span',{text:row.stage}),ui.el('small',{text:row.action})),
+          ui.el('td',{text:String(row.count)}),
+          ui.el('td',{},time(row.mean),ui.el('div',{class:'timing-track'},
+            ui.el('div',{style:{width:(100*row.mean/max)+'%'}}))),
+          ui.el('td',{text:time(row.p95)}),
+          ui.el('td',{class:row.failed ? 'bad-text' : '',text:(100*row.failed/row.count).toFixed(1)+'%'}),
+          ui.el('td',{text:String(row.cancelled)})))))) :
+      ui.el('p',{class:'muted',text:'暂无可用的耗时记录。正常执行操作后可重新扫描。'}));
+}
+
+function maintenanceCard(ctx) {
+  const {data, preview, busy} = storage;
+  const reset = changes => {
+    Object.assign(storage, changes, {preview:null, message:''});
+    refreshStorage(ctx);
+  };
+  const card = ui.card({title:'本地存储与性能', subtitle:'按需扫描 .local 目录，不会自动删除文件。',
+    actions:ui.button(busy ? '处理中…' : data ? '重新扫描' : '扫描本地存储',
+      {variant:'secondary',icon:'refresh',disabled:busy,onClick:()=>maintain(ctx,'inspect')})},
+    storage.message ? ui.note(storage.message,storage.tone) : null,
+    data ? [
+      ui.el('div',{class:'storage-heading'},ui.el('h3',{text:'文件总量 · '+ui.formatBytes(data.total)}),
+        ui.el('span',{class:'muted small',text:'跳过链接、不可读等项目 '+data.skipped+' 个'})),
+      ui.el('div',{class:'storage-grid'},data.categories.map(item=>ui.el('div',{class:'storage-row'},
+        ui.el('span',{text:item.label}),ui.el('strong',{text:ui.formatBytes(item.size)}),
+        ui.el('span',{class:'muted small',text:item.count+' 个文件'+(item.cleanable?'':' · 仅统计')})))),
+      ui.el('section',{class:'storage-section'},
+        ui.el('h3',{text:'按时间清理'}),
+        ui.el('div',{class:'storage-controls'},
+          ui.field('清理类别',ui.select(data.categories.filter(item=>item.cleanable).map(item=>({
+            value:item.key,label:item.key==='jobs'?'已结束任务的控制台日志':item.label
+          })),storage.category,category=>reset({category}),{disabled:busy})),
+          ui.field('保留最近',ui.select([7,30,90,180].map(n=>({value:String(n),label:n+' 天'})),
+            String(storage.days),v=>reset({days:Number(v)}),{disabled:busy})),
+          ui.button('预览清理',{variant:'secondary',disabled:busy,onClick:()=>maintain(ctx,'preview')})),
+        ui.el('p',{class:'muted small',text:'仅列出可识别的旧文件。保留全部快照、恢复记录、当前会话的安装包和任务状态。清理性能记录会缩小统计样本。'}),
+        cleanupBlocked(ctx) ? ui.note('有操作或恢复待完成，暂时只能扫描和预览。','warn') : null,
+        preview ? [
+          ui.el('strong',{text:'本次可清理 '+preview.files.length+' 个文件 · '+ui.formatBytes(preview.size)}),
+          preview.skipped || preview.limited ? ui.note('已跳过 '+preview.skipped+' 个链接、异常或不可读项目。每次最多列出 198 个文件。','info') : null,
+          preview.files.length ? [
+            ui.el('ul',{class:'storage-files',tabindex:'0','aria-label':'将永久删除的文件'},
+              preview.files.map(file=>ui.el('li',{},ui.el('code',{text:file.name}),ui.el('span',{text:ui.formatBytes(file.size)})))),
+            ui.el('div',{class:'page-actions'},ui.button('取消预览',{variant:'secondary',disabled:busy,onClick:()=>reset({})}),
+              ui.button('清理所列文件',{variant:'danger',disabled:busy || cleanupBlocked(ctx),onClick:()=>maintain(ctx,'clean')})),
+          ] : null,
+        ] : null),
+      timingPanel(ctx,data.performance),
+    ] : null);
+  card.id = 'local-maintenance';
+  return card;
 }
 
 function lastRunCard(ctx) {

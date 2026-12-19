@@ -174,13 +174,16 @@ function updateChrome() {
       data.update?.mode === 'scheduled'
         ? ui.badge((Number(data.update.days || 1) === 1 ? '定时更新分流规则 ' : '定时更新分流规则 · 每 ' + (data.update.days || 1) + ' 天 ') + (data.update.time || '13:00'), 'neutral')
         : ui.badge('手动更新分流规则', 'neutral'),
-      data.direct_bypass?.has_active
+      data.direct_bypass?.error || data.direct_bypass?.cleanup_pending
+        ? ui.button(data.direct_bypass.error ? '临时直连状态未知' : '临时直连待清理',
+          { variant: 'secondary', onClick: () => navigate('bypass') })
+        : data.direct_bypass?.has_active
         ? h('button', {
             type: 'button',
             class: 'badge badge-warn chip-action',
             title: '当前有临时直连处于开启状态，点击前往管理或关闭',
             onclick: () => navigate('bypass'),
-          }, h('span', { class: 'badge-dot' }), '临时直连 · ' + data.direct_bypass.active_count + ' 组生效')
+          }, h('span', { class: 'badge-dot' }), '临时直连 · ' + data.direct_bypass.active_count + ' 组已开启')
         : null,
       app.jobId ? ui.badge('操作进行中', 'info') : null,
     ].filter(Boolean));
@@ -199,8 +202,11 @@ function updateChrome() {
     ].filter(Boolean));
   }
   refreshSoftwareControl(ctx);
+  const issues = data.network_health?.rows || [];
   const navAlerts = {
-    bypass: data.direct_bypass?.has_active ? 'warn' : '',
+    network: issues.some(row => ['blocked','bad'].includes(row.status)) ? 'bad'
+      : issues.some(row => ['warn','unknown'].includes(row.status)) ? 'warn' : '',
+    bypass: (data.direct_bypass?.error || data.direct_bypass?.cleanup_pending || data.direct_bypass?.has_active) ? 'warn' : '',
     updates: data.operation?.pending_rule_update ? 'bad'
       : ((data.update?.last?.success === false || data.update?.last?.skipped) && data.update?.last?.time) ||
         (data.update?.mode === 'scheduled' && data.update?.task?.installed === false && data.configured) ? 'warn' : '',

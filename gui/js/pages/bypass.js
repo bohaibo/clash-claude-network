@@ -11,7 +11,7 @@ let loadingProcesses = false;
 let processFilter = '';
 
 function operationsBlocked(ctx) {
-  return saving || ctx.busy
+  return saving || ctx.busy || !ctx.state?.direct_bypass?.revision
     || Boolean(ctx.state.operation?.pending_rule_update)
     || Boolean(ctx.state.operation?.pending_tun?.length)
     || Boolean(ctx.state.operation?.settings_pending?.length);
@@ -49,22 +49,23 @@ async function submitBypass(ctx, payload, successFallback) {
   notice = '';
   rerender(ctx);
   try {
-    const result = await ctx.api.post('/api/direct-bypass', payload, { timeout: 60000 });
+    const retry = payload.action === 'retry_cleanup';
+    const result = await ctx.api.post('/api/direct-bypass',
+      { revision: bypassState(ctx).revision, ...payload }, { timeout: retry ? 30000 : 180000 });
     if (result.state) ctx.acceptState('direct_bypass', result.state);
     const parts = [];
-    if (result.applied_to_clash && result.reloaded) {
-      parts.push('已热重载到 Clash 内核');
-      if (result.closed_connections) parts.push('已清理 ' + result.closed_connections + ' 条旧连接');
-      if (result.dns_flushed) parts.push('已刷新系统 DNS 缓存');
-    } else if (result.note) {
-      parts.push(result.note);
-    } else if (successFallback) {
-      parts.push(successFallback);
+    if (result.reloaded) parts.push('直连规则已重载');
+    if (result.cleanup) {
+      const c = result.cleanup;
+      parts.push('已清理 ' + c.closed + ' 条旧连接');
+      if (c.failed) parts.push(c.failed + ' 条清理失败');
+      if (c.unavailable) parts.push('无法确认完整连接列表');
+      if (c.timed_out) parts.push('清理超时');
+      parts.push(result.dns_flushed ? '系统 DNS 缓存已刷新' : '系统 DNS 缓存刷新未确认');
     }
-    notice = parts.join('，') + (result.applied_to_clash && result.reloaded
-      ? '。如后台常驻服务先前缓存了旧假 IP，请重启该服务或重连隧道。' : '');
-    noticeTone = result.applied_to_clash && !result.reloaded ? 'warn' : 'ok';
-    ui.toast(successFallback || '临时直连已更新', 'ok');
+    notice = parts.length ? parts.join('，') + '。' : result.note || successFallback;
+    noticeTone = result.state?.cleanup_pending || (!retry && !result.reloaded) ? 'warn' : 'ok';
+    ui.toast(noticeTone === 'warn' ? notice : successFallback, noticeTone);
     ctx.refresh?.(true);
     return true;
   } catch (error) {
@@ -91,6 +92,7 @@ async function disableAll(ctx) {
 }
 
 async function deleteGroup(ctx, group) {
+  const revision = bypassState(ctx).revision;
   const ok = await ctx.confirm({
     title: '删除直连分组？',
     description: '确认删除「' + group.name + '」？若该分组当前已开启，删除后将立即收回其直连规则。',
@@ -99,12 +101,13 @@ async function deleteGroup(ctx, group) {
   });
   if (!ok) return;
   const groups = cloneGroups(bypassState(ctx).groups).filter((g) => g.id !== group.id);
-  await submitBypass(ctx, { action: 'apply', groups }, '已删除分组「' + group.name + '」');
+  await submitBypass(ctx, { action: 'apply', groups, revision }, '已删除分组「' + group.name + '」');
 }
 
 function openCreateEditor(ctx) {
   errorMessage = '';
   editor = {
+    revision: bypassState(ctx).revision,
     mode: 'create',
     enableOnCreate: true,
     group: {
@@ -124,6 +127,7 @@ function openCreateEditor(ctx) {
 function openEditEditor(ctx, group) {
   errorMessage = '';
   editor = {
+    revision: bypassState(ctx).revision,
     mode: 'edit',
     enableOnCreate: Boolean(group.enabled),
     group: {
@@ -189,7 +193,7 @@ async function saveEditor(ctx) {
   } else {
     groups.push(nextGroup);
   }
-  const ok = await submitBypass(ctx, { action: 'apply', groups },
+  const ok = await submitBypass(ctx, { action: 'apply', groups, revision: editor.revision },
     editor.mode === 'create' ? '已保存分组「' + name + '」' : '已更新分组「' + name + '」');
   if (ok) {
     editor = null;
@@ -200,11 +204,18 @@ async function saveEditor(ctx) {
 function summaryCard(ctx) {
   const state = bypassState(ctx);
   const blocked = operationsBlocked(ctx);
+  if (!state.revision) {
+    return ui.card({ title: '临时直连状态未知', actions: [
+      ui.button('打开 .local', { variant: 'secondary', onClick: async () => {
+        try { await ctx.api.post('/api/reveal'); } catch (error) { ui.toast(error.message, 'bad'); }
+      } }),
+    ] }, ui.note(state.error || '未取得清单，请刷新状态。', 'bad'));
+  }
   const activeCount = state.active_count || 0;
   const ruleCount = state.active_rule_count || 0;
   return ui.card({
     title: '当前放行状态',
-    subtitle: '开启后保持直连直至手动关闭；关闭后立即收回。完全不改动 Windows 严格防火墙，无需管理员权限或重启 Clash Verge。',
+    subtitle: '开关显示本机保存的设置，实际生效情况取决于当前订阅和内核。完全不改动 Windows 严格防火墙，无需管理员权限或重启 Clash Verge。',
     actions: [
       activeCount > 0
         ? ui.badge('已开启 ' + activeCount + ' 组 · ' + ruleCount + ' 条规则', 'warn')
@@ -214,12 +225,15 @@ function summaryCard(ctx) {
         : null,
     ],
   },
+  state.cleanup_pending ? ui.note('上次连接清理或 DNS 刷新未确认，旧连接可能仍在使用原路由。请在再次修改前重试。', 'warn') : null,
+  state.cleanup_pending ? ui.button('重试清理', { disabled: blocked, onClick: () =>
+    submitBypass(ctx, { action: 'retry_cleanup' }, '清理完成') }) : null,
   !ctx.state.configured
     ? ui.note('当前未运行本项目网络配置。你仍可预先管理分组，完成「一键配置」后已开启的分组会自动生效。', 'info')
     : null,
   activeCount > 0
-    ? ui.note('生效中的分组：' + (state.active_names || []).join('、') + '。这些目标会跳过海外代理和 Fake-IP；Claude 域名/IP/进程及 IPv6 阻断始终优先，且不会同步到手机配置或 Secret Gist。', 'warn')
-    : ui.el('p', { class: 'muted small', text: '当前所有临时直连均已关闭，网络完全按严格默认分流运行。勾选下方任意分组即可秒级热开启。' }),
+    ? ui.note('已开启的分组：' + (state.active_names || []).join('、') + '。保护规则和 IPv6 阻断始终优先。手机配置不含这些分组。可在「多设备同步与导出」单独加密同步到其他 Windows 电脑。', 'warn')
+    : ui.el('p', { class: 'muted small', text: '本机清单没有开启的分组。' }),
   saving ? ui.el('p', { class: 'muted small', role: 'status', text: '正在校验并热重载 Clash 配置…' }) : null,
   errorMessage ? ui.note(errorMessage, 'bad') : null,
   notice ? ui.note(notice, noticeTone) : null);
@@ -245,7 +259,7 @@ function groupCard(ctx, group) {
     ui.el('div', { class: 'bypass-item-head' },
       ui.el('div', { class: 'bypass-item-title' },
         ui.el('strong', { text: group.name }),
-        enabled ? ui.badge('直连生效中', 'warn') : ui.badge('已关闭', 'neutral')),
+        enabled ? ui.badge('已开启直连', 'warn') : ui.badge('已关闭', 'neutral')),
       ui.el('div', { class: 'bypass-item-actions' },
         switchBtn,
         ui.button('编辑', { variant: 'ghost', size: 'small', disabled: blocked, onClick: () => openEditEditor(ctx, group) }),
@@ -382,13 +396,14 @@ export function render(ctx) {
   root.className = 'stack';
   root.append(ui.pageHeader({
     title: '临时直连',
-    description: '按需勾选隧道、远程控制软件或自定义 IP/域名直连；开启后一直保持，关闭后立即收回。',
+    description: '按需勾选隧道、远程控制软件或自定义 IP/域名直连；开启后保持至手动关闭。',
     actions: [
       ui.button('新建分组', { variant: 'ink', icon: 'plus', disabled: operationsBlocked(ctx), onClick: () => openCreateEditor(ctx) }),
       ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually }),
     ],
   }));
   root.append(summaryCard(ctx));
+  if (!bypassState(ctx).revision) return root;
   if (editor) root.append(editorCard(ctx));
   root.append(groupsCard(ctx));
   return root;

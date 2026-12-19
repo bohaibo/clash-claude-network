@@ -2,7 +2,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const source=fs.readFileSync('gui/js/pages/overview.js','utf8').replace(/^import .*;\r?\n/gm,'').replace(/export /g,'');
 const warnings=[];
-const context=vm.createContext({ui:{toast:message=>warnings.push(message),el:()=>({})},icon(){},console});
+const context=vm.createContext({AbortController,ui:{toast:message=>warnings.push(message),el:()=>({})},icon(){},console});
 vm.runInContext(source+'\nglobalThis.probe={form,beginApply,applyRegionHint,chainReady,switchMode,loadChoices,testHost:()=>{choicesHost={replaceChildren(){}};renderChoices=()=>{};},resetDrafts:()=>{modeDrafts.single=null;modeDrafts.chain=null;},setData:d=>nodesState.data=d};',context);
 const p=context.probe,jobs=[],confirmations=[];
 const saved={name:'Saved chain',front_subscription:'front',front_node:'Entry HK',exit_subscription:'exit',exit_node:'Exit SG'};
@@ -16,6 +16,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  await p.beginApply(ctx);assert.equal(jobs[0].node,'Exit SG');assert.equal(jobs[0].region,'SG');
  assert.equal(jobs[0].chain.name,'My chain');assert.equal(jobs[0].chain.front_node,'Entry HK');
  assert(confirmations[0].subtitle.includes('Entry HK → Exit SG'));
+ assert.equal(confirmations[0].preview.rows.find(r=>r.label==='国外连接节点').desired,'My chain');
  Object.assign(p.form,{frontNode:'Automatic',frontGroup:true,acknowledged:true});
  assert(p.chainReady());
  await p.beginApply(ctx);
@@ -103,6 +104,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
      replace_uid:body.saved_uid || '',
      summary:{
        default_name:'Gist SG Node',
+       ...(body.private_password || body.use_saved_private ? {private_groups:{added:2,updated:0,enabled:1,switches:true,names:['A','B']}} : {}),
        topology:'chain',
        topology_label:'链式代理配置',
        front_label:'Chain-Front-Pinned',
@@ -119,9 +121,19 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  p.switchMode(ctx,'gistImport');
  assert(!p.gistImportReady());
  p.form.gistUrl='https://gist.github.com/octo/'+'a'.repeat(32);
- await p.fetchGistPreview(ctx);
+ await p.fetchGistPreview(ctx,{privateOptions:{private_password:'offline test password',restore_switches:true}});
+ assert(!JSON.stringify(p.form).includes('offline test password'));
  assert.equal(previewCalls.length,1);
+ let finish;
+ const delayed = p.fetchGistPreview({...ctx,api:{post:()=>new Promise(resolve=>{finish=resolve;})}});
+ p.switchMode(ctx,'single');
+ finish({token:'stale',summary:{}});
+ await delayed;
+ p.switchMode(ctx,'gistImport');
+ assert.equal(p.form.gistLoading,false);
  assert.equal(previewCalls[0].url,'/api/gist-import/preview');
+ assert.equal(previewCalls[0].body.restore_switches,true);
+ assert.equal(p.form.gistSummary.private_groups.added,2);
  assert.equal(p.form.gistToken,'a'.repeat(32));
  assert.equal(p.form.chainName,'Gist SG Node');
  assert.equal(p.form.region,'SG');
@@ -155,9 +167,20 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  const refetchJob=jobs.at(-1);
  assert.equal(refetchJob.subscription,'ManagedChain111111111111');
  assert.deepEqual(JSON.parse(JSON.stringify(refetchJob.gist_import)),{token:'a'.repeat(32),name:'Saved Gist',replace_uid:'ManagedChain111111111111'});
+ const previousJobs=jobs.length;
+ p.form.acknowledged=false;
+ await p.fetchGistPreview(ctx,{savedUid:'ManagedChain111111111111',privateOptions:{use_saved_private:true},review:true});
+ assert.equal(jobs.length,previousJobs+1);
+ assert(!JSON.stringify(jobs.at(-1)).includes('private_password'));
  ctx.state.capabilities.gist_import=false;
  const beforeCount=jobs.length;
  await p.beginApply(ctx);
  assert.equal(jobs.length,beforeCount);
+ for(const confirmation of confirmations){
+   assert.equal(confirmation.title,'配置变更预览');
+   assert(confirmation.requireCheck);
+   assert(!JSON.stringify(confirmation).includes('test-secret'));
+   assert(!JSON.stringify(confirmation).includes('gist.github.com'));
+ }
  console.log('Offline chain UI checks passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -107,6 +107,23 @@ class GuiServer(unittest.TestCase):
         self.assertFalse(self.app.stopping)
         launch.assert_called_once_with(self.app.session_url(), local=self.local, gui=True, app=True)
 
+    def test_preview_never_replaces_missing_or_invalid_baseline(self):
+        self.assertEqual(self.app.baseline_preview()['status'], 'create')
+        legacy = self.local / 'baseline'
+        legacy.mkdir()
+        (legacy / 'manifest.json').write_text('{}', encoding='utf8')
+        self.assertEqual(self.app.baseline_preview()['status'], 'unknown')
+        self.assertTrue((legacy / 'manifest.json').exists())
+        pointer = self.local / 'baseline-selection.json'
+        for raw in ('[]', '{', '{"snapshot":"first"}'):
+            pointer.write_text(raw, encoding='utf8')
+            self.assertEqual(self.app.baseline_preview()['status'], 'unknown')
+            self.assertEqual(pointer.read_text(encoding='utf8'), raw)
+        folder = self.local / 'snapshots' / 'first'
+        folder.mkdir(parents=True)
+        (folder / 'manifest.json').write_text('{}', encoding='utf8')
+        self.assertEqual(self.app.baseline_preview(), {'name': 'first', 'status': 'reuse'})
+
     def request(self, method, path, headers=None, body=None):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=6)
         values = dict(headers or {})
@@ -180,6 +197,36 @@ class GuiServer(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertFalse(json.loads(data)['checking'])
             check.assert_called_once_with(force=True)
+
+    def test_maintenance_route_requires_token_preview_and_confirmation(self):
+        endpoint = '/api/maintenance'
+        headers = {'Cookie': self.session_cookie()}
+        self.assertEqual(self.request('POST', endpoint, headers, '{"action":"inspect"}')[0], 403)
+        headers.update(self.token_headers())
+        status, _, data = self.request('POST', endpoint, headers, '{"action":"inspect"}')
+        self.assertEqual(status, 200)
+        self.assertIn('performance', json.loads(data))
+        payload = '{"action":"clean","confirm":"CLEAN","token":"fake","name":"plan.json"}'
+        self.assertEqual(self.request('POST', endpoint, headers, payload)[0], 409)
+        self.assertEqual(self.request('POST', endpoint, headers,
+            '{"action":"preview","category":"snapshots","days":7}')[0], 409)
+
+    def test_diagnostics_requires_session_and_token_and_ignores_request_content(self):
+        import io
+        import zipfile
+        endpoint = '/api/diagnostics'
+        session = {'Cookie': self.session_cookie()}
+        self.assertEqual(self.request('POST', endpoint, session, '{}')[0], 403)
+        self.assertEqual(self.request('POST', endpoint, self.token_headers(), '{}')[0], 403)
+        self.app.app_state = lambda wait=False: {'configured': False, 'secret': 'offline-secret'}
+        status, headers, body = self.request('POST', endpoint, {**session, **self.token_headers()},
+                                             '{"path":"offline-private"}')
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Content-Type'], 'application/zip')
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        with zipfile.ZipFile(io.BytesIO(body)) as package:
+            for name in package.namelist():
+                self.assertNotIn(b'offline-', package.read(name))
 
     def test_clean_package_download_requires_session_and_returns_verified_zip(self):
         import hashlib, io, zipfile

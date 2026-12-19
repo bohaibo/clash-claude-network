@@ -17,6 +17,7 @@ const ui = {
   }),
   note: (text) => ({ text }), helpTip: () => null,
   button: (label, options) => ({ label, ...options }),
+  checkbox: (checked, label, onChange, attrs) => ({ checked, label, onChange, ...attrs }),
   input: (value, props) => ({ value, props }), field: (label, input) => ({ field: label, children: [input] }),
   select: (options, value, onChange) => ({options, value, onChange}),
   formatTime: value => value,
@@ -75,6 +76,7 @@ async function testSecretGist() {
   let expectedGist = '';
   const existing = {url: page, platforms: ['android'], updated_at: '2026-01-01T00:00:00Z'};
   let lookupGists = [existing];
+  let lastUpload;
   const auto = {state: {configured: true}, busy: false, acceptState: (key, value) => { auto.state[key] = value; },
     api: {post: async (path, payload) => {
     posts.push(path);
@@ -86,6 +88,7 @@ async function testSecretGist() {
       return payload.action === 'unbind' ? {} : {...auto.state.mobile_gist, auto_sync: payload.action === 'enable'};
     }
     if (path === '/api/mobile-gist') {
+      lastUpload = payload;
       assert.equal(payload.id, id);
       assert.deepEqual([...payload.platforms], ['android', 'ios']);
       assert.equal(payload.confirm, true);
@@ -147,9 +150,25 @@ async function testSecretGist() {
   }
   posts.length = 0;
   expectedGist = page;
-  await controls().find(node => node.label === updateLabel).onClick();
+  assert.ok(!('private_password' in lastUpload));
+  auto.state.direct_bypass = {groups:[{id:'fixture'}], revision:'v1'};
+  const privateCard = controls();
+  privateCard.find(node => node.label?.startsWith('加密同步 Windows')).onChange(true);
+  const secrets = privateCard.filter(node => node.props?.type === 'password');
+  assert.equal(secrets.length, 2);
+  secrets.forEach(node => { node.value = 'offline test password'; });
+  await privateCard.find(node => node.label === updateLabel).onClick();
+  assert.equal(lastUpload.private_password, 'offline test password');
+  assert.equal(lastUpload.private_revision, 'v1');
+  assert.ok(secrets.every(node => !node.value));
   assert.deepEqual(posts, ['/api/mobile-export', '/api/mobile-gist']);
   assert.ok(controls().some(node => node.text?.includes('已更新 Secret Gist')));
+  auto.state.mobile_gist.private_saved = true;
+  confirmUpload = false;
+  await controls().find(node => node.label === '一键上传订阅和私人配置').onClick();
+  assert.equal(lastUpload.use_saved_private, true);
+  assert.ok(!('private_password' in lastUpload));
+  confirmUpload = true;
   assert.ok(controls().some(node => node.label === '复制 Windows 导入链接'));
   assert.ok(controls().some(node => node.label === '复制 Android 订阅链接'));
   assert.ok(controls().some(node => node.label === '复制 iPhone 订阅链接'));

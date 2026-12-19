@@ -101,7 +101,7 @@ export function render(ctx) {
       ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually }),
     ],
   }));
-  rootNode.append(statusGrid(ctx));
+  rootNode.append(statusGrid(ctx), healthLink(ctx));
   impactHost = document.createElement('div');
   rootNode.append(setupCard(ctx));
   rootNode.append(impactHost);
@@ -129,6 +129,7 @@ export function refreshStatus(ctx) {
     actionsHost.replaceChildren(...(reapplyBtn ? [reapplyBtn] : []));
   }
   rootNode.querySelector('.tiles')?.replaceWith(statusGrid(ctx));
+  rootNode.querySelector('.health-link')?.replaceWith(healthLink(ctx));
   renderImpact(ctx);
   updateStartButton(ctx);
   refreshMobileExportCard(ctx);
@@ -158,6 +159,19 @@ function buildCurrentBand(state) {
       ui.pill('订阅 ' + (plan.subscription ? plan.subscription.slice(0, 8) : '—'), 'neutral'),
       ui.pill('出口 ' + (plan.region || 'SG'), 'neutral'),
       ui.helpTip('恢复点：' + (plan.snapshot || '尚未记录'), '当前恢复点')));
+}
+
+function healthLink(ctx) {
+  const rows = ctx.state.network_health?.rows || [];
+  const issues = rows.filter(row => ['bad','blocked','warn','unknown'].includes(row.status));
+  const first = issues[0];
+  const text = !rows.length ? '等待本机检查' : first
+    ? first.title + ' · ' + first.detail : ctx.state.configured ? '本机检查未发现异常，实际联网需另行验收。' : '尚未配置';
+  return ui.el('button', {type:'button', class:'health-link', onclick:()=>ctx.navigate('network')},
+    ui.el('strong', {text:'网络健康总览'}),
+    issues.length ? ui.badge(issues.length + ' 项待查看', ['blocked','bad'].includes(first.status) ? 'bad' : 'warn') : null,
+    ui.el('span', {class:'health-link-detail', text}),
+    ui.el('span', {class:'health-link-action'}, '查看诊断', icon('chevron',14)));
 }
 
 function statusGrid(ctx) {
@@ -236,97 +250,128 @@ function setupCard(ctx) {
   return card;
 }
 
+function previewIsStale(state) {
+  const meta = state.collection?.preview;
+  const stamp = Date.parse(state.preview?.read_at);
+  return Boolean(meta?.error || meta?.stale || meta?.refreshing ||
+    !Number.isFinite(stamp) || Math.abs(Date.now() - stamp) >= 30000);
+}
+
+function changePreview(state, region, node) {
+  const preview = state.preview || {};
+  const stale = previewIsStale(state);
+  const now = stale ? {} : preview.current || {};
+  const target = preview.regions?.[region] || {};
+  const unknown = '未能确认';
+  const pending = '选择节点后确定';
+  const proxy = value => {
+    if (!value || /读取失败|未能读取|未验证/.test(value)) return unknown;
+    if (/已设置|已配置静态/.test(value)) return '开启';
+    return /未设置|未配置代理|未发现代理字段|无 WinHTTP 默认代理/.test(value) ? '关闭' : unknown;
+  };
+  const country = code => code ? (preview.regions?.[code]?.label || code) + ' (' + code + ')' : unknown;
+  function row(label, current, desired, description) {
+    current ||= unknown;
+    desired ||= unknown;
+    const status = desired === pending ? '待选择'
+      : [current, desired].some(v => v === unknown || v === '未显式设置' || v === '部分关闭或未能确认' || v === '正在读取')
+        ? '待核实' : current === desired ? '一致' : '预计变更';
+    return { label, current, desired, status, description };
+  }
+  const rtc = ['Chrome', 'Edge', 'Firefox'].flatMap(browser => {
+    const info = now.webrtc?.browsers?.find(item => item.browser === browser);
+    const policy = info?.policy_configured;
+    const extension = info?.extension_requested || info?.installation?.state === 'installed' ? '已配置'
+      : info?.extension_requested === false ? '待配置自动安装' : unknown;
+    return [
+      row(browser + ' WebRTC 策略', policy === true ? '已配置' : policy === false ? '未完整配置' : unknown,
+        '已配置', browser === 'Firefox' ? '锁定关闭 WebRTC' : '限制非代理 UDP'),
+      ...(browser === 'Firefox' ? [] : [row(browser + ' WebRTC 扩展', extension, '已配置',
+        '自动安排安装，已有扩展复用。安装记录：' + (info?.installation?.label || '尚未读取'))]),
+      {...row(browser + ' WebRTC 配置', info?.configuration_state, '已配置'), aggregate: true},
+    ];
+  });
+  const groups = [
+    ['网络与分流', [
+      row('国外连接节点', now.fixed_node, node || pending),
+      row('网站连接方式', now.routing_simple, '按规则分流'),
+      row('TUN 接管', now.tun_simple, '开启'),
+      row('严格路由', now.strict_route_simple, '开启'),
+      row('DNS 解析', now.dns_simple, '开启'),
+      row('DNS 64/65 过滤', now.dns_filter_simple, '开启'),
+      row('DNS 防泄露', now.dns_protection, '开启', '对照 DNS 和 TUN 设置，实际网络需另行验收'),
+      row('IPv6 网络', now.ipv6_state, '关闭'),
+      row('网卡 IPv6 绑定', Number.isInteger(now.ipv6_enabled_bindings) ? now.ipv6_enabled_bindings + ' 个启用' : unknown, '0 个启用'),
+      row('防火墙默认出站阻断', now.firewall_state, '开启', '仅对照三个配置文件的默认出站策略，详细规则由防火墙复核检查'),
+    ]],
+    ['系统与地区', [
+      row('国家或地区', country(now.country_code), node ? country(region) : pending),
+      row('区域格式（日期和数字）', now.culture, node ? target.culture : pending),
+      row('时区', now.timezone, node ? target.timezone_id : pending),
+      row('系统定位', now.location_state, '关闭'),
+      row('自动设置时区', now.auto_timezone_state, '关闭'),
+      row('自动校准时间', now.auto_time_state, '关闭'),
+    ]],
+    ['代理设置', [
+      row('Windows 手动代理', now.proxy_state, '关闭'),
+      row('代理地址与自动配置脚本', now.proxy_entries, '未设置'),
+      ...[['Windows 后台服务', 'winhttp'], ['环境变量', 'environment'], ['Git', 'git'], ['npm', 'npm'], ['Docker', 'docker']]
+        .map(([name, key]) => row(name + '代理', proxy(now[key]), '关闭')),
+    ]],
+    ['浏览器保护', rtc, 'Chrome 和 Edge 安排扩展安装，Firefox 使用原生禁用策略。实际浏览器行为未验证。'],
+  ];
+  const rows = groups.flatMap(([group, items]) => items.filter(item => !item.aggregate).map(item => ({...item, group})));
+  const count = status => rows.filter(item => item.status === status).length;
+  const summary = ['预计变更', '一致', '待核实', '待选择'].filter(status => count(status))
+    .map(status => status + ' ' + count(status) + ' 项').join(' · ');
+  const readTime = !preview.read_at ? '尚未读取本地状态' : stale ? '本地状态已过期或读取失败'
+    : '读取于 ' + new Date(preview.read_at).toLocaleTimeString('zh-CN', {hour12:false});
+  const recovery = state.baseline_status === 'reuse' && state.baseline
+    ? '沿用本机首次恢复点 ' + state.baseline + '，保留原始基线。'
+    : state.baseline_status === 'create' ? '首次配置将在修改前保存本机原始基线。'
+    : '首次恢复点待核实。执行时将检查恢复记录，原始基线不会被覆盖。';
+  const bypass = state.direct_bypass;
+  const warning = bypass?.error || bypass?.cleanup_pending ? '临时直连状态异常或清理未确认，请先核对。'
+    : bypass?.has_active ? '本次配置将保留已开启的 ' + bypass.active_count + ' 个临时直连分组。' : '';
+  return { groups, rows, summary, readTime, recovery, warning };
+}
+
 function renderImpact(ctx) {
   if (!impactHost) return;
   impactHost.hidden = !form.mode;
   if (!form.mode) return;
-  const preview = ctx.state.preview || {};
-  const now = preview.current || {};
-  const target = preview.regions?.[form.region] || {};
   const selected = form.mode === 'single' ? Boolean(form.node && (currentSubscription(ctx)?.nodes || []).includes(form.node))
     : form.mode === 'gistImport' ? gistImportReady() : chainReady();
-  const unknown = '未能确认';
-  const pending = '选择节点后确定';
-  const countryName = (code) => {
-    try { return code ? new Intl.DisplayNames(['zh-CN'], { type: 'region' }).of(code) : unknown; }
-    catch { return unknown; }
-  };
-  const languageName = (code) => {
-    try { return code ? new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(code.split(',')[0]) : unknown; }
-    catch { return unknown; }
-  };
-  const zoneName = (zone) => {
-    try { return new Intl.DateTimeFormat('zh-CN', { timeZone: zone, timeZoneName: 'long' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value || unknown; }
-    catch { return unknown; }
-  };
-  const proxyState = (value) => {
-    if (!value || /读取失败|未能读取|未验证/.test(value)) return unknown;
-    return /已设置|已配置静态/.test(value) ? '开启' : '关闭';
-  };
-  const after = (value) => selected ? value : pending;
-  const rows = [
-    ['系统定位', now.location_state, '关闭'],
-    ['自动设置时区', now.auto_timezone_state, '关闭'],
-    ['自动校准时间', now.auto_time_state, '关闭'],
-    ['国家或地区', countryName(now.country_code), after(target.label)],
-    ['区域格式（日期和数字）', languageName(now.culture), after(languageName(target.culture))],
-    ['时区', now.timezone === 'China Standard Time' ? '中国标准时间' : zoneName(Object.values(preview.regions || {}).find((r) => r.timezone_id === now.timezone)?.iana), after(zoneName(target.iana))],
-    ['IPv6 网络', now.ipv6_state, '关闭'],
-    ['严格联网保护', now.firewall_state, '开启'],
-    ['Windows 手动代理', now.proxy_state, '关闭'],
-    ['Windows 后台服务代理', proxyState(now.winhttp), '关闭'],
-    ['环境变量代理', proxyState(now.environment), '关闭'],
-    ['Git 代理', proxyState(now.git), '关闭'],
-    ['npm 代理', proxyState(now.npm), '关闭'],
-    ['Docker 代理', proxyState(now.docker), '关闭'],
-    ['网站连接方式', now.routing_simple, '按规则分流'],
-    ['国外连接节点', now.fixed_node || unknown, after(form.mode === 'single' ? form.node : form.mode === 'gistImport' ? (form.gistToken ? form.chainName.trim() : savedGistProfile()?.chain?.name) : form.chainName)],
-    ['DNS 解析', now.dns_simple, '开启'],
-    ['DNS 额外过滤', now.dns_filter_simple, '开启'],
-    ['接管应用网络', now.tun_simple, '开启'],
-    ['防止绕过代理', now.strict_route_simple, '开启'],
-  ];
-  let readTime = '未读取';
-  if (preview.read_at) readTime = new Date(preview.read_at).toLocaleTimeString('zh-CN', { hour12: false });
+  const node = form.mode === 'single' ? form.node : form.mode === 'gistImport' && !form.gistToken
+    ? savedGistProfile()?.chain?.name : form.chainName.trim();
+  const { groups, summary, readTime } = changePreview(ctx.state, form.region, selected ? node : '');
   const valueBadge = (value) => {
-    const text = String(value || unknown);
+    const text = String(value || '未能确认');
     const tone = text === '开启' ? 'on' : text === '关闭' ? 'off'
       : /未能确认|尚未|未发现|未完整|部分/.test(text) ? 'unknown'
-      : text === pending ? 'pending' : 'text';
+      : text === '选择节点后确定' ? 'pending' : 'text';
     return ui.el('span', { class: 'config-value config-value-' + tone, text });
   };
-  const groups = [
-    ['系统与地区', rows.slice(0, 7)],
-    ['网络保护', [...rows.slice(7, 9),
-      ['DNS 防泄露', now.dns_protection, '开启', '防止域名查询绕过代理'],
-      ...(now.webrtc?.browsers || ['Chrome', 'Edge', 'Firefox'].map(browser => ({ browser }))).flatMap(row => [
-        [row.browser + ' WebRTC 策略', row.policy_configured === true ? '已配置' : row.policy_configured === false ? '未完整配置' : unknown,
-          '已配置', row.browser === 'Firefox' ? '锁定关闭 WebRTC' : '限制非代理 UDP'],
-        ...(row.browser === 'Firefox' ? [] : [[row.browser + ' WebRTC 扩展',
-          row.extension_requested || row.installation?.state === 'installed' ? '已配置' : '待配置自动安装',
-          '已配置', '静默安装，已有扩展复用。安装记录：' + (row.installation?.label || '尚未读取')]]),
-        [row.browser + ' WebRTC 配置', row.configuration_state || '正在读取', '已配置'],
-      ])], 'Chrome/Edge 使用策略与扩展两层保护，配置时自动安排扩展安装；Firefox 使用原生禁用策略。'],
-    ['代理设置', rows.slice(9, 15), '关闭之前分散在各处的代理设置，统一由 TUN 模式接管网络。'],
-    ['网站访问', rows.slice(15)],
-  ];
-  impactHost.replaceChildren(ui.disclosure({ title: '配置变更详情', key: 'setup-impact',
+  impactHost.replaceChildren(ui.disclosure({ title: '配置变更预览 · ' + summary, key: 'setup-impact',
     class: 'config-preview-card' },
-    ui.el('p', { class: 'muted small', text: '读取于 ' + readTime + ' · 地区根据节点名称自动识别，可手动调整。' }),
+    ui.el('p', { class: 'muted small', text: readTime + ' · 地区可手动调整，确认前请核对目标值。' }),
     ui.el('div', { class: 'config-legend', 'aria-label': '状态颜色说明' },
       valueBadge('开启'), valueBadge('关闭'), valueBadge('未能确认')),
     ui.el('table', { class: 'config-table', 'aria-label': '当前状态与配置后的对照' },
       ui.el('thead', {}, ui.el('tr', {},
         ui.el('th', { scope: 'col', text: '配置项目' }),
         ui.el('th', { scope: 'col', text: '当前状态' }),
-        ui.el('th', { scope: 'col', class: 'config-target-heading', text: '配置后' }))),
+        ui.el('th', { scope: 'col', class: 'config-target-heading', text: '配置目标' }),
+        ui.el('th', { scope: 'col', text: '对比结果' }))),
       groups.map(([title, items, description]) => ui.el('tbody', {},
-        ui.el('tr', { class: 'config-group' }, ui.el('th', { colSpan: 3, scope: 'rowgroup' },
+        ui.el('tr', { class: 'config-group' }, ui.el('th', { colSpan: 4, scope: 'rowgroup' },
           ui.el('span', { text: title }), description ? ui.helpTip(description, title + '说明') : null)),
-        items.map(([label, current, desired, description]) => ui.el('tr', { class: 'config-item' },
+        items.map(({label, current, desired, description, status}) => ui.el('tr', { class: 'config-item', 'data-change': status },
           ui.el('th', { scope: 'row' }, ui.el('span', { class: 'heading-with-help' }, ui.el('span', { text: label }), description ? ui.helpTip(description, label + '说明') : null)),
           ui.el('td', { 'data-label': '当前' }, valueBadge(current)),
-          ui.el('td', { 'data-label': '配置后', class: 'config-target' }, valueBadge(desired)))))))));
+          ui.el('td', { 'data-label': '配置目标', class: 'config-target' }, valueBadge(desired)),
+          ui.el('td', { 'data-label': '对比结果' },
+            ui.el('span', { class: 'change-label', text: status })))))))));
 }
 
 async function loadChoices(ctx) {
@@ -437,7 +482,7 @@ function switchMode(ctx, value) {
   if (value===form.mode) return;
   if (form.mode) modeDrafts[form.mode]=captureDraft();
   form.mode=value;
-  form.gistLoading=false;
+  cancelGistPreview();
   form.acknowledged=false;
   nodesState.selectionNotice='';
   Object.assign(form,modeDrafts[value] || emptyDraft);
@@ -650,7 +695,7 @@ function readinessHint(ctx, ready, inside) {
     if (!form.node || !inside) return '请先从上方列表选择一个节点';
     if (!form.region) return '请选择出口地区';
     if (!form.acknowledged) return '请勾选上方确认框后继续';
-    return '准备就绪，点击开始配置';
+    return '准备就绪，点击预览变更后再确认';
   }
   if (form.mode === 'gistImport') {
     if (form.gistLoading) return '正在读取并校验 Secret Gist…';
@@ -662,7 +707,7 @@ function readinessHint(ctx, ready, inside) {
     if (!form.region) return '请选择最终出口地区';
     if (!ready) return '请先读取有效的 Secret Gist 配置';
     if (!form.acknowledged) return '请勾选上方确认框后继续';
-    return '准备就绪，点击开始配置';
+    return '准备就绪，点击预览变更后再确认';
   }
   const rows = (nodesState.data?.subscriptions || []).filter(r => !r.chain);
   if (form.mode !== 'staticDirect' && !hasFrontChoice(rows)) {
@@ -684,7 +729,7 @@ function readinessHint(ctx, ready, inside) {
   if (!form.region) return '请选择最终出口地区';
   if (!ready) return '请补全上方配置项';
   if (!form.acknowledged) return '请勾选上方确认框后继续';
-  return '准备就绪，点击开始配置';
+  return '准备就绪，点击预览变更后再确认';
 }
 
 function updateStartButton(ctx) {
@@ -705,9 +750,9 @@ function updateStartButton(ctx) {
 }
 
 function stateText(ctx) {
-  if (form.mode === 'gistImport') return form.gistReplaceUid ? '更新并配置此导入节点' : '配置此导入节点';
-  if (isStaticMode()) return '配置此静态 IP 出口';
-  return form.mode === 'chain' ? '配置此链式代理' : '配置此单一节点';
+  if (form.mode === 'gistImport') return form.gistReplaceUid ? '预览导入更新' : '预览导入配置';
+  if (isStaticMode()) return '预览静态 IP 配置';
+  return form.mode === 'chain' ? '预览链式代理配置' : '预览单一节点配置';
 }
 
 function isStaticMode() {
@@ -747,7 +792,15 @@ function staticEndpoint() {
     username:form.staticUser,password:form.staticPassword};
 }
 
-async function fetchGistPreview(ctx, { savedUid = '' } = {}) {
+let gistRequest = null;
+
+function cancelGistPreview() {
+  gistRequest?.abort();
+  gistRequest = null;
+  form.gistLoading = false;
+}
+
+async function fetchGistPreview(ctx, { savedUid = '', privateOptions = {}, review = false } = {}) {
   if (form.gistLoading || operationsBlocked(ctx)) return;
   const url = form.gistUrl.trim();
   if (!savedUid && !url) {
@@ -755,14 +808,25 @@ async function fetchGistPreview(ctx, { savedUid = '' } = {}) {
     renderChoices(ctx);
     return;
   }
+  const request = new AbortController();
+  const withGroups = Boolean(privateOptions.private_password || privateOptions.use_saved_private);
+  let verified = false;
+  gistRequest = request;
   form.gistLoading = true;
   form.gistError = '';
   renderChoices(ctx);
   try {
     const result = await ctx.api.post('/api/gist-import/preview',
-      savedUid ? { saved_uid: savedUid } : { gist_url: url }, { timeout: 60000 });
+      { ...(savedUid ? { saved_uid: savedUid } : { gist_url: url }), ...privateOptions },
+      { timeout: withGroups ? 120000 : 60000, signal: request.signal });
+    if (request !== gistRequest) return;
+    if (withGroups && !result.summary?.private_groups)
+      throw new Error('未确认私人配置，请关闭软件并用新版重新打开。');
+    if (result.private_saved === false) ui.toast('未能记住密码，下次需重新输入。', 'warn');
+    if (result.private_saved && savedUid && savedGistProfile()) savedGistProfile().chain.private_saved = true;
     form.gistToken = result.token;
     form.gistSummary = result.summary;
+    verified = true;
     form.gistReplaceUid = result.replace_uid || savedUid || '';
     const existingName = savedUid ? savedGistProfile()?.chain?.name : '';
     form.chainName = existingName || result.summary?.default_name || '';
@@ -779,20 +843,58 @@ async function fetchGistPreview(ctx, { savedUid = '' } = {}) {
       form.regionAuto = null;
     }
   } catch (error) {
-    form.gistError = error.message || '读取 Secret Gist 失败。';
+    if (request === gistRequest) form.gistError = error.message || '读取 Secret Gist 失败。';
   } finally {
-    form.gistLoading = false;
-    renderChoices(ctx);
+    if (request === gistRequest) {
+      gistRequest = null;
+      form.gistLoading = false;
+      renderChoices(ctx);
+    }
+  }
+  if (review && verified && withGroups && form.mode === 'gistImport' && form.region && gistImportReady() &&
+      (!ctx.page || ctx.page() === 'overview')) await beginApply(ctx, true);
+}
+
+let reviewing = false;
+
+async function confirmApply(ctx, region, node, options, quick = false) {
+  if (reviewing) return false;
+  reviewing = true;
+  const draft = {...form};
+  const recorded = ctx.state.plan;
+  const unchanged = () => quick
+    ? ['node', 'subscription', 'region'].every(key => recorded?.[key] === ctx.state.plan?.[key])
+    : Object.keys(draft).every(key => draft[key] === form[key]);
+  try {
+    if (ctx.refreshManually && previewIsStale(ctx.state)) {
+      ui.toast('正在读取本机设置，准备变更预览…', 'info');
+      await ctx.refreshManually();
+    }
+    if (operationsBlocked(ctx) || !unchanged() || (ctx.page && ctx.page() !== 'overview')) return false;
+    const preview = changePreview(ctx.state, region, node);
+    if (!quick && draft.mode === 'gistImport' && draft.gistSummary?.private_groups)
+      preview.warning = privateSummary(draft.gistSummary.private_groups);
+    const ok = await ctx.confirm({...options, title: '配置变更预览', preview,
+      note: '配置将重启 Clash 并执行网络验收，期间会短暂断网。严格防火墙会限制其他出站放行规则。节点故障时保留国内直连，内核停止时阻断公网。请先保存工作。'});
+    if (!ok) return false;
+    if (!unchanged() || operationsBlocked(ctx)) {
+      ui.toast('配置选择或操作状态已改变，请重新预览。', 'warn');
+      return false;
+    }
+    return true;
+  } finally {
+    reviewing = false;
   }
 }
 
-async function beginApply(ctx) {
+async function beginApply(ctx, privateReview = false) {
   if (!form.mode || operationsBlocked(ctx)) return;
   if (form.mode !== 'single' && !supportsMode(ctx)) {
     ui.toast('请先退出并重新打开软件，加载链式代理功能。','warn');return;
   }
   if (!form.region) return;
-  if (!form.acknowledged) {
+  if (!form.acknowledged && !(privateReview === true && form.mode === 'gistImport' &&
+      form.gistToken && form.gistSummary?.private_groups)) {
     ui.toast('请先勾选确认。', 'warn');
     return;
   }
@@ -814,12 +916,11 @@ async function beginApply(ctx) {
         front_node: summary.front_label,
         static_exit: summary.udp_blocked ? { ip: summary.exit_label } : null,
       });
-      const ok = await ctx.confirm({
-        title: replaceUid ? '更新并重新配置导入节点？' : '开始配置导入节点？',
+      const ok = await confirmApply(ctx, region, name, {
         subtitle: name + ' · ' + routeText + ' · 最终出口 ' + region,
-        description: '将在本机重新生成完整 Windows 分流规则、TUN 与系统防护并重启 Clash。',
+        description: '将在本机重新生成完整 Windows 分流规则、TUN 与系统防护并重启 Clash。' +
+          (summary.private_groups ? privateSummary(summary.private_groups) : ''),
         items: IMPACT,
-        note: '配置期间网络会短暂断开，请先保存进行中的工作。',
         noteType: 'warn',
         confirmText: '确认配置',
         requireCheck: '我已保存工作，确认开始配置。',
@@ -841,12 +942,10 @@ async function beginApply(ctx) {
     }
     const savedGist = savedGistProfile();
     if (!savedGist) return;
-    const ok = await ctx.confirm({
-      title: '开始配置网络？',
+    const ok = await confirmApply(ctx, region, savedGist.chain.name, {
       subtitle: savedGist.chain.name + ' · ' + proxyRoute(savedGist.chain) + ' · 最终出口 ' + region,
       description: '将应用以下网络与系统设置并重启 Clash。',
       items: IMPACT,
-      note: '配置期间网络会短暂断开，请先保存进行中的工作。',
       noteType: 'warn',
       confirmText: '确认配置',
       requireCheck: '我已保存工作，确认开始配置。',
@@ -880,12 +979,10 @@ async function beginApply(ctx) {
       chain.static_exit = saved ? saved.chain.static_exit : staticEndpoint();
     } else Object.assign(chain,{exit_subscription:subscription,exit_node:node});
   }
-  const ok = await ctx.confirm({
-    title: '开始配置网络？',
+  const ok = await confirmApply(ctx, region, chain?.name || node, {
     subtitle: (chain ? chain.name+' · '+proxyRoute(chain) : node) + ' · 最终出口 ' + region,
     description: '将应用以下网络与系统设置并重启 Clash。',
     items: IMPACT,
-    note: '配置期间网络会短暂断开，请先保存进行中的工作。',
     noteType: 'warn',
     confirmText: '确认配置',
     requireCheck: '我已保存工作，确认开始配置。',
@@ -943,6 +1040,11 @@ function chainReady() {
     !(form.subscription===form.frontSubscription && form.node===form.frontNode);
 }
 
+function privateSummary(info) {
+  return '临时直连新增 ' + info.added + ' 组，更新 ' + info.updated + ' 组，合并后开启 ' +
+    info.enabled + ' 组。' + (info.switches ? '沿用源电脑开关。' : '保留已有开关，新分组默认关闭。');
+}
+
 function renderGistImportChoices(ctx) {
   const saved = (nodesState.data?.subscriptions || []).filter(row => row.chain?.gist_import);
   const picked = savedGistProfile();
@@ -952,6 +1054,7 @@ function renderGistImportChoices(ctx) {
     form.acknowledged = false;
     const check = acknowledgement?.querySelector?.('input');
     if (check) check.checked = false;
+    renderImpact(ctx);
     updateStartButton(ctx);
   };
   const savedPicker = ui.field('已保存导入配置', ui.select([
@@ -961,6 +1064,7 @@ function renderGistImportChoices(ctx) {
       label: row.chain.name + (row.chain.gist_hint ? '（' + row.chain.gist_hint + '）' : ''),
     })),
   ], picked?.uid || '', value => {
+    cancelGistPreview();
     const row = saved.find(item => item.uid === value);
     if (row) loadGistSelection(ctx, row.chain, row.uid);
     else {
@@ -980,20 +1084,52 @@ function renderGistImportChoices(ctx) {
   }));
 
   const urlInput = !picked ? ui.input(form.gistUrl, {
+    disabled: form.gistLoading,
     type: 'url',
     autocomplete: 'off',
     placeholder: '粘贴 Secret Gist 页面地址或 android-clash-meta.yaml Raw 地址',
     'aria-label': 'Secret Gist 链接',
     oninput: event => {
       form.gistUrl = event.target.value;
+      form.gistToken = '';
+      form.gistSummary = null;
+      form.acknowledged = false;
       form.gistError = '';
+      renderImpact(ctx);
+      updateStartButton(ctx);
     },
   }) : null;
+  let switches = false;
+  let remember = false;
+  const password = ui.input('', {type: 'password', autocomplete: 'off', disabled: form.gistLoading,
+    placeholder: '留空只读取代理配置', oninput: () => {
+      form.acknowledged = false;
+      const check = acknowledgement?.querySelector?.('input');
+      if (check) {
+        check.checked = false;
+        check.disabled = Boolean(password.value);
+      }
+      updateStartButton(ctx);
+    }});
+  const readGist = () => {
+    if (switches && !password.value) {
+      ui.toast('恢复开关需要输入 Windows 私人配置同步密码。', 'warn');
+      return;
+    }
+    if (!picked && !form.gistUrl.trim()) {
+      ui.toast('请先粘贴 GitHub Secret Gist 链接。', 'warn');
+      return;
+    }
+    const privateOptions = password.value ? {private_password: password.value, restore_switches: switches,
+      remember_private: remember} : {};
+    password.value = '';
+    return fetchGistPreview(ctx, {savedUid: picked?.uid || '', privateOptions, review: true});
+  };
   const fetchBtn = !picked ? ui.button(form.gistLoading ? '正在读取…' : '读取并校验配置', {
     variant: 'secondary',
     loading: form.gistLoading,
     disabled: form.gistLoading || operationsBlocked(ctx),
-    onClick: () => fetchGistPreview(ctx),
+    onClick: readGist,
   }) : null;
   if (fetchBtn) fetchBtn.id = 'fetch-gist-import';
 
@@ -1002,10 +1138,30 @@ function renderGistImportChoices(ctx) {
     size: 'small',
     loading: form.gistLoading,
     disabled: form.gistLoading || operationsBlocked(ctx),
-    onClick: () => fetchGistPreview(ctx, { savedUid: picked.uid }),
+    onClick: readGist,
   }) : null;
   if (refetchBtn) refetchBtn.id = 'refetch-gist-import';
+  const fastImport = picked?.chain.private_saved && refetchBtn && !form.gistSummary ?
+    ui.el('div', {class: 'choice-foot-left'},
+      ui.button('一键导入订阅和私人配置', {variant:'ink', disabled:form.gistLoading || operationsBlocked(ctx),
+        onClick: () => fetchGistPreview(ctx, {savedUid:picked.uid, privateOptions:{use_saved_private:true}, review:true})}),
+      ui.button('忘记导入密码', {variant:'ghost', disabled:form.gistLoading || operationsBlocked(ctx),
+        onClick: async () => {
+          try {
+            await ctx.api.post('/api/forget-private', {saved_uid:picked.uid});
+            picked.chain.private_saved = false;
+            renderChoices(ctx);
+            ui.toast('已移除本机导入密码。', 'ok');
+          } catch (error) { ui.toast(error.message, 'warn'); }
+        }})) : null;
 
+  const privateFields = (!picked || refetchBtn) && !form.gistSummary ? ui.el('div', {class: 'stack'},
+    ui.field('Windows 私人配置同步密码（可选）', password,
+      '填写密码后点击读取或重新拉取，直接进入合并预览。本机独有分组保留。'),
+    ui.checkbox(false, '用 Windows 记住密码和开关选择，下次一键导入', value => { remember = value; },
+      {disabled: form.gistLoading}),
+    ui.checkbox(false, '同时恢复源电脑的直连开关（新分组默认关闭）', value => { switches = value; },
+      {disabled: form.gistLoading})) : null;
   const summary = form.gistSummary;
   const activeRoute = summary ? proxyRoute({
     name: form.chainName.trim() || summary.default_name,
@@ -1047,20 +1203,34 @@ function renderGistImportChoices(ctx) {
 
   choicesHost.replaceChildren(...[
     ui.el('div', { class: 'chain-toolbar' }, savedPicker, reloadButton(ctx)),
-    ui.note(picked
+    fastImport ? null : ui.note(picked
       ? '直接点下方按钮可沿用本机已保存的节点重新配置；如源电脑换了节点并更新 Gist，点「从原 Secret Gist 重新拉取最新节点」即可同步。'
-      : '粘贴另一台电脑的 Secret Gist 链接 → 点击「读取并校验配置」→ 核对出口地区后即可一键配置。只提取节点与代理链，所有 Windows 规则、TUN 与防火墙均在本机完整重建；无需导入订阅或登录 GitHub CLI。', 'info'),
+      : '粘贴 Secret Gist 链接，按需输入同步密码，点击「读取并校验配置」。核对出口地区后即可配置。无需导入原订阅或登录 GitHub CLI。', 'info'),
+    fastImport,
+    fastImport ? ui.disclosure({title:'更换密码、调整开关或仅拉取节点', key:'manual-private-import'},
+      privateFields, refetchBtn) : privateFields,
+    summary?.private_groups ? ui.note(privateSummary(summary.private_groups) +
+      ' 导入分组包括 ' + summary.private_groups.names.join('、'), 'warn') : null,
     !picked ? ui.el('div', { class: 'choice-grid' },
       ui.field('Secret Gist 链接', urlInput, '支持粘贴 Gist 页面地址或 android-clash-meta.yaml 的 Raw 地址；不需要登录 GitHub CLI。'),
-      ui.el('div', { class: 'choice-foot-left' }, fetchBtn)) : null,
+      ui.el('div', { class: 'choice-foot-left' }, summary ? ui.button('重新选择导入内容', {
+        variant: 'secondary', onClick: () => {
+          form.gistToken = ''; form.gistSummary = null; form.acknowledged = false; renderChoices(ctx);
+        }}) : fetchBtn)) : null,
     picked && !summary ? ui.el('div', { class: 'stack' },
       ui.el('div', { class: 'selected-node' },
         ui.el('span', { class: 'muted small', text: '已保存配置' }),
         ui.el('strong', { text: picked.chain.name }),
         picked.chain.gist_hint ? ui.pill('来源 ' + picked.chain.gist_hint, 'neutral') : null,
         picked.chain.static_exit ? ui.pill('海外 UDP 阻断', 'neutral') : null),
-      refetchBtn ? ui.el('div', { class: 'choice-foot-left' }, refetchBtn)
+      fastImport ? null : refetchBtn ? ui.el('div', { class: 'choice-foot-left' }, refetchBtn)
         : ui.note('此配置未记录原 Gist 链接；如需更新远端节点，请切换「新建：从 Secret Gist 导入」重新粘贴链接。', 'neutral')) : null,
+    form.gistLoading ? ui.el('div', { class: 'choice-foot-left' },
+      ui.el('span', { role: 'status', text: '正在读取并校验配置，每个文件最多等待 45 秒。' }),
+      ui.button('取消等待', { variant: 'secondary', onClick: () => {
+        cancelGistPreview();
+        renderChoices(ctx);
+      } })) : null,
     form.gistError ? ui.note(form.gistError, 'bad') : null,
     summary ? ui.el('div', { class: 'stack' },
       ui.el('div', { class: 'selected-node' },
@@ -1135,6 +1305,7 @@ function renderChainChoices(ctx) {
   const setField = (key,value) => {
     form[key]=value;form.acknowledged=false;
     const check=acknowledgement?.querySelector?.('input');if(check)check.checked=false;
+    renderImpact(ctx);
     updateStartButton(ctx);
   };
   const name=ui.input(form.chainName,{placeholder:'请输入新配置名称',
@@ -1207,14 +1378,13 @@ async function quickReapply(ctx) {
   if (operationsBlocked(ctx)) return;
   const plan = ctx.state.plan || {};
   if (!plan.node) return;
-  const ok = await ctx.confirm({
-    title: '按当前记录重新配置？',
+  const ok = await confirmApply(ctx, plan.region || 'SG', plan.node, {
     subtitle: plan.node + ' · 出口 ' + (plan.region || 'SG'),
     description: '使用上次的节点、订阅和地区重新配置，完成后自动做网络验收（期间会短暂断网）。',
     items: IMPACT,
     confirmText: '重新配置',
     requireCheck: '确认重新配置。',
-  });
+  }, true);
   if (!ok) return;
   ctx.startJob({
     action: 'apply',

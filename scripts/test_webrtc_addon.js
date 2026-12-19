@@ -43,7 +43,7 @@ vm.runInContext(source + `
   form.mode = 'single';
   globalThis.renderPreview = renderImpact;
 `, preview);
-preview.renderPreview({ state: { preview: { current: { webrtc: { browsers: [
+preview.renderPreview({ state: { preview: { read_at: new Date().toISOString(), current: { webrtc: { browsers: [
   {browser: 'Chrome', policy_configured: true, installation: {state: 'installed', label: '已安装'}, configuration_state: '已配置'},
   {browser: 'Edge', policy_configured: true, extension_requested: true, installation: {state: 'missing', label: '已安排自动安装'}, configuration_state: '已配置'},
   {browser: 'Firefox', policy_configured: true, configuration_state: '已配置'},

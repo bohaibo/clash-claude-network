@@ -67,6 +67,34 @@ async function check(page, section) {
   await p.saveSettings(ctx);
   assert.equal(postCount,3,'valid time does not bypass invalid scheduled days');
 }
-Promise.all([check('updates', 'update')])
+async function checkBypass() {
+  const source = fs.readFileSync('gui/js/pages/bypass.js', 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/export /g, '');
+  const messages = [];
+  const context = vm.createContext({
+    document: {getElementById: () => null},
+    ui: {toast: (...args) => messages.push(args)},
+  });
+  vm.runInContext(source + '\nglobalThis.test = {openEditEditor, saveEditor, disableAll};', context);
+  const group = {id:'sample', name:'Example', domains:['example.invalid'], enabled:true};
+  const state = {direct_bypass: {groups:[group], revision:'first'}};
+  let sent;
+  const ctx = {state, acceptState: (key, value) => { state[key] = value; },
+    api: {post: async (_, body) => {
+      sent = body;
+      return {reloaded:true, cleanup:{closed:1, failed:2}, dns_flushed:false,
+        state:{...state.direct_bypass, cleanup_pending:true}};
+    }}};
+  context.test.openEditEditor(ctx, group);
+  state.direct_bypass.revision = 'later';
+  await context.test.saveEditor(ctx);
+  assert.equal(sent.revision, 'first', 'editing must keep the original revision');
+  assert.match(messages[0][0], /2 条清理失败.*DNS 缓存刷新未确认/);
+  assert.equal(messages[0][1], 'warn');
+  await context.test.disableAll(ctx);
+  assert.equal(sent.revision, 'later');
+  assert.equal(sent.action, 'disable_all');
+}
+Promise.all([check('updates', 'update'), checkBypass()])
   .then(() => console.log('Offline form checks passed: duplicate save, in-flight edits, authoritative response'))
   .catch(error => { console.error(error); process.exitCode = 1; });

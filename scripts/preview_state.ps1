@@ -60,11 +60,28 @@ try {
 } catch {$result.auto_time_state='未能确认'}
 $v=Read-Value 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' 'DisabledComponents'
 $result.ipv6_state=if($v -eq '255'){'关闭'}elseif($v -eq '未设置' -or $v -eq '0'){'开启'}else{'部分关闭或未能确认'}
-$result.proxy_state=if((Read-Value 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' 'ProxyEnable') -eq '1'){'开启'}else{'关闭'}
+$key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+$enabled=Read-Value $key 'ProxyEnable'
+$server=Read-Value $key 'ProxyServer'
+$pac=Read-Value $key 'AutoConfigURL'
+function Get-PreviewProxy($EnabledValue,$ServerValue,$PacValue) {
+ $manual=if($EnabledValue -eq '1'){'开启'}elseif($EnabledValue -in @('0','未设置')){'关闭'}else{'未能确认'}
+ $entries=if("$ServerValue$PacValue" -match '未验证'){'未能确认'}elseif($ServerValue -ne '未设置' -or $PacValue -ne '未设置'){'已设置'}else{'未设置'}
+ return @{manual=$manual;entries=$entries}
+}
+function Get-PreviewFirewall($Profiles) {
+ if($Profiles.Count -ne 3 -or @('Domain','Private','Public' | Where-Object {$_ -notin $Profiles.Name}).Count -gt 0){return '未能确认'}
+ $blocked=@($Profiles | Where-Object {$_.Enabled -eq 'True' -and $_.DefaultOutboundAction -eq 'Block'}).Count
+ if($blocked -eq 3){return '开启'}
+ if($blocked -eq 0){return '关闭'}
+ return '部分开启'
+}
+$summary=Get-PreviewProxy $enabled $server $pac
+$result.proxy_state=$summary.manual
+$result.proxy_entries=$summary.entries
 try {
  $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
- $blocked=@($profiles | Where-Object {$_.Enabled -eq 'True' -and $_.DefaultOutboundAction -eq 'Block'}).Count
- $result.firewall_state=if($blocked -eq $profiles.Count){'开启'}elseif($blocked -eq 0){'关闭'}else{'部分开启'}
+ $result.firewall_state=Get-PreviewFirewall $profiles
 } catch {$result.firewall_state='未能确认'}
 try {
  $allBindings=@(Get-NetAdapterBinding -ComponentID ms_tcpip6 -IncludeHidden -AllBindings -ErrorAction Stop)

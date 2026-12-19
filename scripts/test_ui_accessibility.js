@@ -27,6 +27,8 @@ class Element {
   set textContent(text) { this.text = String(text); this.children = []; }
   get isConnected() { return this === this.doc.root || Boolean(this.parentNode?.isConnected); }
   focus() { this.doc.activeElement = this; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   scrollIntoView() { this.scrolledIntoView = true; }
   contains(node) { return this === node || this.children.some(child => child.contains(node)); }
   matches(selector) {
@@ -177,6 +179,62 @@ async function main() {
   dp.app.job.elapsed=60;dp.app.job.elapsed_source='terminal-event';dp.renderJobDock();
   assert(dock.textContent.includes('已用时 60 秒'));assert(dock.textContent.includes('按终止记录计算'));
 
+  const review = environment('gui/js/pages/overview.js');
+  review.expose('globalThis.probe={changePreview,quickReapply,renderChangePreview};ui.toast=()=>{};');
+  const fixtureState = {
+    plan:{node:'Exact',region:'JP',subscription:'saved'}, baseline_status:'create',
+    preview:{read_at:new Date().toISOString(), regions:{JP:{label:'日本',culture:'ja-JP',timezone_id:'Tokyo Standard Time'}},
+      current:{fixed_node:'Exact',country_code:'SG',culture:'zh-SG',timezone:'Singapore Standard Time',
+        ipv6_enabled_bindings:0,tun_simple:'关闭',git:'已设置（值隐藏）',npm:'读取失败（未验证）'}},
+  };
+  const {changePreview,quickReapply,renderChangePreview} = review.context.probe;
+  const diff = changePreview(fixtureState,'JP','Exact');
+  const findRow = label => diff.rows.find(row=>row.label===label);
+  assert.equal(findRow('国外连接节点').status,'一致');
+  assert.equal(findRow('网卡 IPv6 绑定').status,'一致');
+  assert.equal(findRow('TUN 接管').status,'预计变更');
+  assert.equal(findRow('时区').desired,'Tokyo Standard Time');
+  assert.equal(findRow('Git代理').current,'开启');
+  assert.equal(findRow('npm代理').status,'待核实');
+  assert.match(diff.recovery,/首次配置/);
+  const stale = changePreview({...fixtureState,collection:{preview:{stale:true}}},'JP','Exact');
+  assert(stale.rows.every(r=>r.status==='待核实'));
+  assert(!JSON.stringify(stale).includes('Singapore Standard Time'));
+  const panel = renderChangePreview(diff);
+  assert(panel.textContent.includes('Tokyo Standard Time'));
+  assert(panel.querySelector('[data-change="预计变更"]').open);
+  assert(!panel.querySelector('[data-change="一致"]').open);
+  let submitted = null, captured, reads = 0;
+  fixtureState.baseline_status='reuse';
+  fixtureState.baseline='first';
+  fixtureState.preview.read_at = new Date(Date.now()-90000).toISOString();
+  const quickCtx = {state:fixtureState,refreshManually:async()=>{reads++;fixtureState.preview.read_at=new Date().toISOString();},
+    confirm:async options=>{captured=options;return false;},startJob:job=>{submitted=job;}};
+  await quickReapply(quickCtx);
+  assert.equal(reads,1);
+  assert.equal(submitted,null);
+  assert.match(captured.preview.recovery,/first/);
+  assert(captured.requireCheck);
+  review.document.body = review.document.root;
+  const pendingReview = review.context.ui.confirmDialog(captured);
+  const dialog = review.document.root.querySelector('dialog');
+  assert(dialog.open && dialog.textContent.includes('Tokyo Standard Time'));
+  const approve = byText(dialog,'重新配置');
+  assert(approve.disabled);
+  const checkbox = dialog.querySelector('input');
+  checkbox.checked = true;
+  checkbox.handlers.change({target:checkbox});
+  assert(!approve.disabled);
+  byText(dialog,'取消').handlers.click();
+  assert.equal(await pendingReview,false);
+  assert(!dialog.open);
+  quickCtx.confirm=async()=>{fixtureState.plan={...fixtureState.plan,region:'SG'};return true;};
+  await quickReapply(quickCtx);
+  assert.equal(submitted,null,'changed plan must invalidate approval');
+  fixtureState.plan.region='JP';
+  quickCtx.confirm=async()=>true;
+  await quickReapply(quickCtx);
+  assert.deepEqual(JSON.parse(JSON.stringify(submitted)),{action:'apply',node:'Exact',region:'JP',subscription:'saved',confirm:'APPLY'});
   const overview = environment('gui/js/pages/overview.js');
   overview.context.host = overview.document.root;
   overview.context.fixture = {subscriptions: [{uid: 'offline', nodes: ['Node A', 'Node B', 'Node C']}], regions: {}};
@@ -264,7 +322,40 @@ async function main() {
   assert.equal(guide.document.root.querySelector('button'),stable,'unchanged polling preserves software DOM');
   assert(details.open,'refresh leaves the outer disclosure open');
   const network = environment('gui/js/pages/network.js');
-  network.expose('globalThis.probe={actionsCard,diagnosticsCard};');
+  network.expose('globalThis.probe={actionsCard,diagnosticsCard,healthCard};');
+  const healthRows = [
+    {code:'pending_rule_update',title:'恢复保护',status:'blocked',label:'待恢复',detail:'恢复上次更新',action:'updates'},
+    {code:'ipv6',title:'IPv6',status:'bad',label:'异常',detail:'绑定异常',action:'supplement'},
+    {code:'audit',title:'历史验收',status:'unknown',label:'待核实',detail:'需要验收',action:'audit'},
+  ];
+  let destination='', downloadName='', exportsRequested=0;
+  const healthCtx = {state:{configured:true,network_health:{rows:healthRows,limit:'仅汇总本地信息'}},
+    navigate:page=>{destination=page;}, api:{diagnostics:async()=>{exportsRequested++;return 'fixture';}}};
+  const healthNode=network.context.probe.healthCard(healthCtx);
+  assert(healthNode.textContent.includes('恢复上次更新'));
+  assert(byText(healthNode,'补充配置').disabled);
+  assert(byText(healthNode,'完整网络验收').disabled);
+  byText(healthNode,'规则更新').handlers.click();
+  assert.equal(destination,'updates');
+  network.document.body={append(link){link.click=()=>{downloadName=link.attrs.download;};link.remove=()=>{};}};
+  network.context.URL={createObjectURL:()=> 'blob:offline', revokeObjectURL:()=>{}};
+  network.context.ui.toast=()=>{};
+  const exportButton=byText(healthNode,'导出脱敏诊断包');
+  const downloadTask=exportButton.handlers.click();
+  assert(exportButton.disabled);
+  await exportButton.handlers.click();
+  await downloadTask;
+  assert.equal(exportsRequested,1);
+  assert.equal(downloadName,'network-diagnostics.zip');
+  assert(!exportButton.disabled);
+  healthCtx.api.diagnostics=async()=>{throw new Error('offline')};
+  await exportButton.handlers.click();
+  assert(!exportButton.disabled,'download failure permits retry');
+  overview.expose('globalThis.healthLink=healthLink;');
+  const link=overview.context.healthLink(healthCtx);
+  assert(link.textContent.includes('3 项待查看'));
+  link.handlers.click();
+  assert.equal(destination,'network');
   pending.state.baseline = 'first'; pending.state.plan = {node:'Node A'};
   network.document.root.append(network.context.probe.actionsCard(pending),network.context.probe.diagnosticsCard(pending));
   for (const text of ['补充配置','恢复并重新配置','完整网络验收']) assert(byText(network.document.root,text).disabled, text);
@@ -305,6 +396,38 @@ async function main() {
     if(coverage!=='full-network')assert(card.textContent.includes('不代表完整网络验收'));
     assert(card.textContent.includes('未测试'));
   }
+  logPage.expose('globalThis.maintenance={maintenanceCard,maintain,storage};');
+  const maint = logPage.context.maintenance;
+  const requests = [];
+  const storageCtx = {state:{operation:{}},busy:false,confirm:async()=>false,api:{post:async(path,payload)=>{
+    assert.equal(path,'/api/maintenance');
+    requests.push(payload);
+    if(payload.action==='inspect')return {total:500,skipped:0,categories:[
+      {key:'performance',cleanable:true,count:1,size:500,label:'性能记录'},
+      {key:'snapshots',cleanable:false,count:1,size:0,label:'快照与原始基线'}],
+      performance:{operations:1,samples:1,rows:[{action:'一键配置',stage:'生成候选',count:1,mean:200,p95:200,failed:0,cancelled:0}]}};
+    if(payload.action==='preview')return {files:[{name:'fixture.jsonl',size:500}],size:500,token:'preview'};
+    return {count:1,size:500};
+  }}};
+  logPage.document.root.append(maint.maintenanceCard(storageCtx));
+  assert.equal(requests.length,0);
+  await maint.maintain(storageCtx,'inspect');
+  assert(logPage.document.root.textContent.includes('生成候选'));
+  assert(logPage.document.root.textContent.includes('仅统计'));
+  await maint.maintain(storageCtx,'preview');
+  assert.equal(requests[1].days,30);
+  assert(logPage.document.root.textContent.includes('fixture.jsonl'));
+  await maint.maintain(storageCtx,'clean');
+  assert.equal(requests.length,2,'cancel never invokes cleanup');
+  storageCtx.confirm=async()=>true;
+  storageCtx.state.operation.pending_firewall=true;
+  await maint.maintain(storageCtx,'clean');
+  assert.equal(requests.length,2,'pending recovery blocks cleanup');
+  storageCtx.state.operation={};
+  await maint.maintain(storageCtx,'clean');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[2])),{action:'clean',token:'preview',confirm:'CLEAN'});
+  assert.equal(requests[3].action,'inspect');
+  assert(logPage.document.root.textContent.includes('已删除 1 个文件'));
   const recoveryLog=logPage.context.probe.render({state:{operation:{pending_tun:[{id:'b'.repeat(32),status:'failed'}]}}});
   assert(recoveryLog.textContent.includes('已报告恢复失败'));
   assert(byText(recoveryLog,'重试本次恢复'));

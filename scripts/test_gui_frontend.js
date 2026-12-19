@@ -5,6 +5,21 @@ const assert = require('assert/strict');
 const source = fs.readFileSync('gui/js/app.js', 'utf8')
   .replace(/^import .*;\r?\n/gm, '').replace(/init\(\);\s*$/, '');
 async function main() {
+  const archiveApi = vm.createContext({AbortController, setTimeout:()=>0, clearTimeout(){},
+    fetch:async (path,opts)=>{
+      if(path==='/api/session') return {ok:true,text:async()=>JSON.stringify({token:'fixture'})};
+      assert.equal(path,'/api/diagnostics');
+      assert.equal(opts.method,'POST');
+      assert.equal(opts.headers['X-CCN-Token'],'fixture');
+      assert.equal(opts.body,'{}');
+      return {ok:true,headers:{get:()=> 'application/zip'},blob:async()=> 'fixture-zip'};
+    }});
+  vm.runInContext(fs.readFileSync('gui/js/api.js','utf8').replace(/export /g,'')+
+    '\nglobalThis.test={bootstrap,diagnostics};',archiveApi);
+  await archiveApi.test.bootstrap();
+  assert.equal(await archiveApi.test.diagnostics(),'fixture-zip');
+  archiveApi.fetch=async()=>({ok:true,headers:{get:()=> 'text/html'}});
+  await assert.rejects(archiveApi.test.diagnostics(),/诊断包格式异常/);
   let getJob;
   const timers = [];
   const messages = [];
@@ -294,7 +309,7 @@ async function main() {
     nodesState.data = {subscriptions: [{nodes: ['fixture-sg']}]};
     globalThis.renderPreview = renderImpact;
   `, overviewContext);
-  overviewContext.renderPreview({state: {preview: {current: {
+  overviewContext.renderPreview({state: {preview: {read_at: new Date().toISOString(), current: {
     fixed_node: 'fixture-sg', routing_simple: '按规则分流',
     webrtc: {browsers: ['Chrome', 'Edge', 'Firefox'].map(browser => ({browser,
       policy_configured: true, extension_requested: browser !== 'Firefox',

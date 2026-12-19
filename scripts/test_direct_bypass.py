@@ -232,8 +232,52 @@ class DirectBypassTests(unittest.TestCase):
         payload = {'rules': ['DOMAIN-SUFFIX,example.invalid,DIRECT', 'IP-CIDR,203.0.113.42/32,DIRECT,no-resolve',
                              'PROCESS-NAME,helper.exe,DIRECT', retained]}
         count = direct_bypass.flush_matching_connections(Path('.'), {'rules': [retained]}, payload, api_fn=fake_api)
-        self.assertEqual(count, 3)
+        self.assertEqual(count['closed'], 3)
+        self.assertTrue(count['complete'])
         self.assertEqual(deleted, ['/connections/c-domain', '/connections/c-ip', '/connections/c-proc'])
+
+    def test_invalid_state_is_unknown_and_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp)
+            app = gui_server.App(local=local, open_browser=False, idle_exit=False)
+            path = direct_bypass.state_path(local)
+            for raw in ('{', '{}', '{"version":1,"groups":[{}]}', '{"version":2,"groups":[]}'):
+                path.write_text(raw, encoding='utf8')
+                self.assertIsNone(app.direct_bypass_status()['has_active'])
+                with self.assertRaises(gui_server.ApiError):
+                    app.save_direct_bypass({'action': 'disable_all'})
+                self.assertEqual(path.read_text(encoding='utf8'), raw)
+
+    def test_retry_only_cleans_connections_without_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = gui_server.App(local=Path(tmp), open_browser=False, idle_exit=False)
+            state = app.direct_bypass_status()
+            payload = dict(action='retry_cleanup', revision=state['revision'])
+            app._cleanup_retry = (state['revision'], (Path(tmp), None, None))
+            with mock.patch.object(direct_bypass, 'cleanup_result', return_value={
+                    'cleanup': {'complete': True}, 'dns_flushed': True}) as cleanup:
+                with self.assertRaises(gui_server.ApiError):
+                    app.save_direct_bypass(dict(payload, revision='stale'))
+                cleanup.assert_not_called()
+                self.assertFalse(app.save_direct_bypass(payload)['state']['cleanup_pending'])
+                cleanup.assert_called_once()
+                with self.assertRaises(gui_server.ApiError):
+                    app.save_direct_bypass(payload)
+
+    def test_cleanup_errors_and_budget(self):
+        payload = {'rules': ['DOMAIN,example.invalid,DIRECT']}
+        def run(api):
+            return direct_bypass.flush_matching_connections(Path('.'), payload, None, api_fn=api)
+        self.assertFalse(run(mock.Mock(side_effect=TimeoutError))['complete'])
+        self.assertFalse(run(mock.Mock(return_value={}))['complete'])
+        snapshot = {'connections': [{'id': key, 'metadata': {'host': 'example.invalid'}} for key in ('a','b')]}
+        result = run(mock.Mock(side_effect=[snapshot, OSError(), None]))
+        self.assertEqual((result['closed'], result['failed']), (1, 1))
+        self.assertFalse(result['complete'])
+        api = mock.Mock(return_value=snapshot)
+        with mock.patch.object(direct_bypass.time, 'monotonic', side_effect=[0, 100]):
+            self.assertTrue(run(api)['timed_out'])
+        self.assertEqual(api.call_count, 1)
 
     def test_deactivate_all_preserves_custom_groups(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,7 +309,7 @@ class DirectBypassTests(unittest.TestCase):
             # Valid save when unconfigured persists state cleanly without touching Clash
             groups = [{'id': 'sample-app', 'name': '示例程序', 'enabled': True,
                        'domains': ['example.invalid']}]
-            res = app.save_direct_bypass({'action': 'apply', 'groups': groups})
+            res = app.save_direct_bypass({'action': 'apply', 'revision': summary['revision'], 'groups': groups})
             self.assertTrue(res['success'])
             self.assertFalse(res['applied_to_clash'])
             self.assertEqual(res['state']['active_count'], 1)
@@ -274,11 +318,16 @@ class DirectBypassTests(unittest.TestCase):
             bad_groups = copy.deepcopy(groups)
             bad_groups[0]['domains'].append('claude.ai')
             with self.assertRaises(gui_server.ApiError) as ctx:
-                app.save_direct_bypass({'action': 'apply', 'groups': bad_groups})
+                app.save_direct_bypass({'action': 'apply', 'revision': res['state']['revision'], 'groups': bad_groups})
             self.assertEqual(ctx.exception.status, 400)
 
             # Disable all works cleanly
-            res2 = app.save_direct_bypass({'action': 'disable_all'})
+            for revision in (None, summary['revision']):
+                with self.assertRaises(gui_server.ApiError) as conflict:
+                    app.save_direct_bypass({'action': 'apply', 'groups': [], 'revision': revision})
+                self.assertEqual(conflict.exception.status, 409)
+                self.assertTrue(app.direct_bypass_status()['has_active'])
+            res2 = app.save_direct_bypass({'action': 'disable_all', 'revision': res['state']['revision']})
             self.assertFalse(res2['state']['has_active'])
 
 

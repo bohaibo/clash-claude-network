@@ -7,6 +7,8 @@ import ipaddress
 import json
 import re
 import time
+import threading
+from concurrent.futures import Future
 import urllib.error
 import urllib.request
 import uuid
@@ -17,6 +19,7 @@ import yaml
 
 import config_health
 import managed_chain
+import private_sync
 import node_region
 import region_profile
 from atomic_files import replace_file
@@ -135,11 +138,41 @@ def parse_gist_url(url):
     }
 
 
+DOWNLOAD_SECONDS = 45
+_download_slots = threading.BoundedSemaphore(2)
+
+
 def fetch_gist_bytes(raw_url):
     """Fetch android-clash-meta.yaml over direct or unauthenticated local Clash HTTP proxy."""
     parsed = urlsplit(raw_url)
     if parsed.scheme != 'https' or parsed.hostname != 'gist.githubusercontent.com':
         raise GistImportError('只允许从 gist.githubusercontent.com 下载配置。')
+    # Keep the GUI deadline even if DNS or a trickling response stalls a socket read.
+    if not _download_slots.acquire(blocking=False):
+        raise GistImportError('仍有下载正在结束，请稍后重试。')
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
+    result = Future()
+
+    def download():
+        try:
+            result.set_result(_download_gist(raw_url, deadline))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            _download_slots.release()
+
+    try:
+        threading.Thread(target=download, name='gist-download', daemon=True).start()
+    except RuntimeError:
+        _download_slots.release()
+        raise GistImportError('无法启动下载，请重试。') from None
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError:
+        raise GistImportError('下载超时，请检查连接后重试。') from None
+
+
+def _download_gist(raw_url, deadline):
     routes = [{}]
     try:
         import client
@@ -159,10 +192,15 @@ def fetch_gist_bytes(raw_url):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler(route), _SafeGistRedirectHandler())
             request = urllib.request.Request(raw_url, headers={'User-Agent': 'clash-claude-network'})
             try:
-                with opener.open(request, timeout=15) as response:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GistImportError('下载超时，请检查连接后重试。')
+                with opener.open(request, timeout=min(15, remaining)) as response:
                     raw = response.read(MAX_BYTES + 1)
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
+                    if raw_url.endswith('/' + private_sync.FILE):
+                        raise GistImportError('此链接没有 Windows 私人配置，请在源电脑勾选加密同步并更新 Gist。') from None
                     raise GistImportError('找不到该 Secret Gist 或其中缺少 android-clash-meta.yaml 文件，请核对链接。') from None
                 continue
             except (OSError, urllib.error.URLError):
@@ -497,7 +535,7 @@ def _prune_staging(folder):
             pass
 
 
-def stage_preview(local, parsed_url, spec, region_hint, *, replace_uid=''):
+def stage_preview(local, parsed_url, spec, region_hint, *, replace_uid='', pending=None):
     if replace_uid and not UID_RE.fullmatch(replace_uid):
         raise GistImportError('要更新的配置标识无效。')
     folder = Path(local).resolve() / STAGING_DIR
@@ -511,6 +549,8 @@ def stage_preview(local, parsed_url, spec, region_hint, *, replace_uid=''):
         'replace_uid': replace_uid or '',
         'spec': spec,
     }
+    if pending is not None:
+        record['private_groups'] = pending
     _write_json(folder / (token + '.json'), record)
     return {
         'token': token,
@@ -540,6 +580,7 @@ def load_staged(local, token):
     if replace_uid and not UID_RE.fullmatch(replace_uid):
         raise GistImportError('导入预览目标标识无效。')
     return {
+        **({'private_groups': record['private_groups']} if 'private_groups' in record else {}),
         'canonical_url': parsed['canonical_url'],
         'gist_hint': parsed['gist_hint'],
         'replace_uid': replace_uid,
@@ -547,11 +588,17 @@ def load_staged(local, token):
     }
 
 
-def preview_from_url(local, url, *, replace_uid=''):
+def preview_from_url(local, url, *, replace_uid='', password=None, switches=False):
     parsed = parse_gist_url(url)
     raw_bytes = fetch_gist_bytes(parsed['raw_url'])
     spec, region_hint = parse_gist_profile(raw_bytes)
-    return stage_preview(local, parsed, spec, region_hint, replace_uid=replace_uid)
+    if password is None:
+        return stage_preview(local, parsed, spec, region_hint, replace_uid=replace_uid)
+    raw = fetch_gist_bytes(parsed['raw_url'].rsplit('/', 1)[0] + '/' + private_sync.FILE)
+    pending, summary = private_sync.preview(local, raw, password, switches)
+    result = stage_preview(local, parsed, spec, region_hint, replace_uid=replace_uid, pending=pending)
+    result['summary']['private_groups'] = summary
+    return result
 
 
 def load_saved_sources(local):

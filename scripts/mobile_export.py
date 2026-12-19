@@ -214,13 +214,16 @@ def _ios_alias(content):
     return match[1] if match else None
 
 
-def sync_secret_gist(files, target):
+def sync_secret_gist(files, target, *, encrypted=None):
     request = _gist_api()
     try:
         contents = {FILES[platform]: path.read_text(encoding='utf-8') for platform, path in files.items()}
     except (OSError, UnicodeError):
         raise ExportError('无法读取本次导出的配置，请重新生成。') from None
 
+    if encrypted is not None:
+        import private_sync
+        contents[private_sync.FILE] = encrypted
     ios_name = FILES['ios']
     alias = _ios_alias(contents.get(ios_name))
     if target:
@@ -260,9 +263,9 @@ def sync_secret_gist(files, target):
     return {'url': url, 'ios_alias': alias, 'platforms': [platform for platform in FILES if FILES[platform] in gist['files']]}
 
 
-def publish_gist(local, plan, files, target, revisions):
+def publish_gist(local, plan, files, target, revisions, *, encrypted=None):
     previous = gist_binding(local, plan)
-    binding = sync_secret_gist(files, target)
+    binding = sync_secret_gist(files, target, **({'encrypted': encrypted} if encrypted is not None else {}))
     if previous.get('url', '').casefold() != binding['url'].casefold():
         previous = {}
     binding['auto_sync'] = previous.get('auto_sync') is True

@@ -7,7 +7,7 @@ const FLOW = [
   ['局域网与节点直连', '代理服务器、局域网地址及本地路由器域名直接连接。'],
   ['阻断公网 IPv6', '拦截公网 IPv6 连接，防止绕过代理。'],
   ['Claude 优先', 'Claude 相关进程、域名与官方 IP 优先走固定节点。'],
-  ['本机临时直连（如已开启）', '在「临时直连」页面勾选的 IP、域名与进程直连，不优先于 Claude 且不导出到手机/Gist。'],
+  ['本机临时直连（如已开启）', '在「临时直连」页面开启的 IP、域名与进程直连，保护规则优先。仅手动勾选加密同步时写入独立的 Windows 文件。'],
   ['海外域名优先', '海外域名及对应 DNS 查询优先走固定节点。'],
   ['国内域名', '国内常见域名直连。'],
   ['国内 IP 直连', '国内 IP 段直接连接（不额外解析域名）。'],
@@ -21,10 +21,97 @@ export function render(ctx) {
     title: '网络环境',
     actions: [ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually })],
   }));
+  root.append(healthCard(ctx));
   root.append(verificationCard(ctx));
   root.append(diagnosticsCard(ctx));
   root.append(actionsCard(ctx));
   return root;
+}
+
+let exportingDiagnostics = false;
+
+async function downloadDiagnostics(ctx, button) {
+  if (exportingDiagnostics) return;
+  exportingDiagnostics = true;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  try {
+    const blob = await ctx.api.diagnostics();
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = ui.el('a', {href: url, download: 'network-diagnostics.zip'});
+      document.body.append(link);
+      try { link.click(); } finally { link.remove(); }
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+    ui.toast('脱敏诊断包已生成，已请求浏览器下载。', 'ok');
+  } catch (error) {
+    ui.toast(error.message || '无法生成诊断包，请刷新状态后重试。', 'bad');
+  } finally {
+    exportingDiagnostics = false;
+    for (const item of [button, document.getElementById('export-diagnostics')]) {
+      if (item) { item.disabled = false; item.removeAttribute('aria-busy'); }
+    }
+  }
+}
+
+function healthCard(ctx) {
+  const data = ctx.state.network_health;
+  const rows = data?.rows || [];
+  const problems = rows.filter(row => !['ok', 'history', 'idle'].includes(row.status));
+  const normal = rows.filter(row => ['ok', 'history', 'idle'].includes(row.status));
+  const blocked = rows.some(row => row.status === 'blocked');
+  const actionLabels = {logs:'查看日志', overview:'一键配置', snapshots:'快照与恢复', updates:'规则更新',
+    bypass:'临时直连', supplement:'补充配置', audit:'完整网络验收', refresh:'刷新状态'};
+  const download = ui.button('导出脱敏诊断包', {variant:'secondary', icon:'download',
+    disabled:exportingDiagnostics, onClick:()=>downloadDiagnostics(ctx, download)});
+  download.id = 'export-diagnostics';
+  function actionButton(action) {
+    if (!actionLabels[action]) return null;
+    const guarded = action === 'audit' || action === 'supplement';
+    return ui.button(actionLabels[action], {variant:'secondary', size:'small',
+      disabled: guarded && (blocked || !ctx.state.configured || operationsBlocked(ctx)),
+      onClick: () => {
+        if (action === 'refresh') return ctx.refreshManually();
+        if (action === 'supplement') return supplement(ctx);
+        if (action === 'audit') return audit(ctx);
+        ctx.navigate(action);
+      }});
+  }
+  const tone = {bad:'bad', blocked:'bad', warn:'warn', unknown:'warn', ok:'ok', history:'info', idle:'neutral'};
+  const line = item => ui.el('div', {class:'health-item'},
+    ui.badge(item.label, tone[item.status]),
+    ui.el('div', {}, ui.el('strong', {text:item.title}), ui.el('p', {text:item.detail})));
+  const grouped = new Map();
+  for (const item of problems) {
+    const key = item.status === 'blocked' ? item.code : item.action;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(item);
+  }
+  const metrics = [
+    ['待恢复', ['blocked']], ['异常', ['bad']], ['需关注', ['warn']], ['待核实', ['unknown']],
+  ];
+  return ui.card({title:'网络健康总览', actions:download, class:'health-card',
+    subtitle:'根据本机状态和历史记录自动诊断。刷新不会联网验收，也不会自动修复。'},
+    ui.el('p', {class:'muted small',text:'诊断包只含软件版本、检查状态和处理建议，不含节点、地址、凭据、配置或原始日志。仅下载到本机。'}),
+    !rows.length ? ui.note('尚未取得诊断结果，请刷新状态。', 'warn') : [
+      ui.el('div', {class:'health-metrics'}, metrics.map(([label,statuses]) => {
+        const count = rows.filter(item => statuses.includes(item.status)).length;
+        return ui.el('div', {class:'health-metric ' + (count ? tone[statuses[0]] : '')},
+          ui.el('span', {text:label}), ui.el('strong', {text:String(count)}));
+      })),
+      ui.el('div', {class:'health-caption'},
+        ui.el('strong', {text:'异常诊断与建议'}),
+        ui.el('span', {class:'muted small', text:'系统状态 · ' + ui.formatTime(ctx.state.collection?.preview?.read_at)})),
+      !ctx.state.configured ? ui.note('尚未确认项目配置，部分本机检查暂不可用。', 'info') : null,
+      problems.length ? Array.from(grouped.values(), group =>
+        ui.el('div', {class:'health-group'}, ui.el('div', {}, group.map(line)), actionButton(group[0].action)))
+        : ui.note('本次已读取的设置未发现异常。实际网络以验收记录为准。', 'info'),
+      normal.length ? ui.el('details', {class:'health-normal'},
+        ui.el('summary', {text:'其他检查结果 · ' + normal.length + ' 项'}), normal.map(line)) : null,
+      ui.el('p', {class:'muted small',text:data.limit}),
+    ]);
 }
 
 let mobileExport = null;
@@ -68,7 +155,7 @@ function mobileExportBlockReason(ctx) {
 
 function mobileCardState(ctx) {
   return JSON.stringify([mobileExportBlockReason(ctx), ctx.state.mobile_export,
-    ctx.state.mobile_gist, ctx.state.update?.mobile_gist_auto_sync]);
+    ctx.state.mobile_gist, ctx.state.update?.mobile_gist_auto_sync, ctx.state.direct_bypass?.revision]);
 }
 
 export function refreshMobileExportCard(ctx) {
@@ -151,13 +238,42 @@ export function mobileExportCard(ctx) {
     }),
   });
   generate.id = 'generate-mobile-files';
-  const create = ui.button(gistActionLabel(), {
-    variant: 'ink', disabled: disabled || Boolean(binding.error),
-    title: '使用已登录的 GitHub CLI，重新生成手机配置并在确认后上传。',
-    onClick: () => run('prepare', async () => {
+  const localGroups = ctx.state.direct_bypass;
+  const password = ui.input('', {type: 'password', autocomplete: 'new-password', disabled});
+  const repeat = ui.input('', {type: 'password', autocomplete: 'new-password', disabled});
+  let includePrivate = false;
+  let remember = false;
+  const secrets = ui.el('div', {class: 'stack', hidden: true},
+    ui.field('同步密码', password, '至少 12 个字符。请单独保管，其他电脑导入时需要输入。'),
+    ui.field('再次输入密码', repeat),
+    ui.checkbox(false, '用 Windows 记住密码，允许下次一键覆盖此 Gist 的订阅和私人配置', value => { remember = value; }),
+    ui.note('加密范围包括全部分组、备注与开关。手机订阅仍含节点凭据，请私下传递链接。', 'warn'));
+  const privateControls = ui.el('div', {class: 'stack'},
+    ui.checkbox(false, '加密同步 Windows 私人配置（全部临时直连分组）', value => {
+      includePrivate = value;
+      secrets.hidden = !value;
+      if (!value) password.value = repeat.value = '';
+    }, {disabled: disabled || !localGroups?.groups?.length || Boolean(localGroups?.error)}),
+    secrets,
+    ui.el('p', {class: 'muted small', text: '本机共 ' + (localGroups?.groups?.length || 0) +
+      ' 组。普通更新未勾选时和自动同步时，保留远端原加密文件。'}));
+  const upload = quick => run('prepare', async () => {
       gistError = '';
       try {
         const address = destinationInput?.value.trim() || '';
+        const extra = {};
+        if (quick) {
+          extra.use_saved_private = true;
+          extra.private_revision = localGroups.revision;
+        } else if (includePrivate) {
+          if (password.value !== repeat.value) throw new Error('两次输入的同步密码不一致，请重新勾选并输入。');
+          if (Array.from(password.value.trim()).length < 12 || Array.from(password.value).length > 256)
+            throw new Error('请重新勾选并输入 12 至 256 个字符的同步密码。');
+          extra.private_password = password.value;
+          extra.remember_private = remember;
+          extra.private_revision = localGroups.revision;
+          password.value = repeat.value = '';
+        }
         const rawBase = address ? gistRawBase(address) : '';
         if (address && !rawBase) throw new Error('请粘贴有效的 Secret Gist 页面地址或 Raw 地址。');
         const destination = boundUrl || rawBase?.replace('gist.githubusercontent.com', 'gist.github.com').replace(/\/raw\/$/, '') || '';
@@ -166,12 +282,15 @@ export function mobileExportCard(ctx) {
         if (!available.length) throw new Error('本次没有可上传的手机配置。');
         const skipped = MOBILE_FILES.filter(file => binding.platforms?.includes(file.platform) &&
           !available.some(item => item.platform === file.platform));
-        mobileProgress = 'confirm';
-        refresh();
-        const confirmed = await ui.confirmDialog({
+        if (!quick) {
+          mobileProgress = 'confirm';
+          refresh();
+        }
+        const confirmed = quick || await ui.confirmDialog({
           title: destination ? '覆盖原 Secret Gist 的同名配置' : '首次创建 Secret Gist',
           description: destination ? '更新目标 ' + destination : '将使用 Windows 上已登录 GitHub CLI 的账号创建并绑定 Secret Gist。',
-          items: available.map(({filename}) => ({title: filename})),
+          items: available.map(({filename}) => ({title: filename})).concat(includePrivate
+            ? [{title: 'windows-private-config.enc · 加密同步 ' + localGroups.groups.length + ' 组临时直连'}] : []),
           note: [
             skipped.length ? skipped.map(file => file.name).join(' / ') + ' 本次无法生成，远端原文件会保留。' : '',
             binding.auto_sync ? '此订阅已单独开启自动同步。' : '',
@@ -185,6 +304,7 @@ export function mobileExportCard(ctx) {
         const result = await ctx.api.post('/api/mobile-gist', {
           id: available[0].href.split('/')[3], platforms: available.map(({platform}) => platform), confirm: true,
           gist_url: destination,
+          ...extra,
         }, {timeout: 85000});
         if (!gistRawBase(result.gist_url || '')) throw new Error('未收到有效的 Gist 地址，请到 GitHub Gist 核对。');
         ctx.acceptState('mobile_gist', result.binding);
@@ -192,12 +312,32 @@ export function mobileExportCard(ctx) {
         const updated = available.map(file => file.name).join(' / ');
         gistNotice = destination ? '已更新 Secret Gist（' + updated + '）。手机与其他电脑可继续使用原链接。'
           : '已创建并绑定 Secret Gist。下方可直接一键复制给其他 Windows 电脑或手机使用。';
+        if (includePrivate || quick) gistNotice += ' 已加密上传全部 Windows 临时直连分组。';
+        if (result.private_saved === false) gistNotice += ' Windows 未能记住密码，下次需重新输入。';
       } catch (error) {
         if (!mobileExport?.error) gistError = error.message || '同步 Secret Gist 未完成。';
         if (boundUrl && mobileProgress === 'upload') ctx.refreshManually?.();
       }
-    }),
+    });
+  const create = ui.button(gistActionLabel(), {
+    variant: 'ink', disabled: disabled || Boolean(binding.error),
+    title: '使用已登录的 GitHub CLI，重新生成手机配置并在确认后上传。',
+    onClick: () => upload(false),
   });
+  const quickUpload = boundUrl && binding.private_saved ? ui.el('div', {class: 'stack'},
+    ui.el('div', {class: 'mobile-export-buttons'},
+      ui.button('一键上传订阅和私人配置', {variant: 'ink',
+        disabled: disabled || !localGroups?.groups?.length || Boolean(localGroups?.error),
+        onClick: () => upload(true)}),
+      ui.button('忘记上传密码', {variant: 'ghost', disabled: Boolean(mobileProgress),
+        onClick: () => run('manage', async () => {
+          try {
+            await ctx.api.post('/api/forget-private', {gist_url: boundUrl});
+            ctx.acceptState('mobile_gist', {...binding, private_saved: false});
+            gistNotice = '已移除本机上传密码。';
+          } catch (error) { gistError = error.message; }
+        })})),
+    ui.el('p', {class:'muted small', text:'点击后直接更新原 Gist 的手机订阅和全部临时直连分组。'})) : null;
   create.id = 'create-mobile-gist';
   const finderResults = !boundUrl ? ui.el('div', {class: 'stack', 'aria-live': 'polite'}) : null;
   function selectGist(url) {
@@ -319,7 +459,10 @@ export function mobileExportCard(ctx) {
     title: '多设备同步与导出',
     subtitle: '同一个 Secret Gist 可同时供另一台 Windows 电脑、安卓和 iPhone 使用；也可直接下载到本地传给手机。',
   },
-    ui.el('div', {class: 'mobile-export-buttons'}, create, ...downloads),
+    quickUpload,
+    quickUpload ? ui.disclosure({title:'更换密码或手动更新', key:'manual-private-upload'}, privateControls, create)
+      : privateControls,
+    ui.el('div', {class: 'mobile-export-buttons'}, quickUpload ? null : create, ...downloads),
     blockReason ? ui.note(blockReason, 'info') : null,
     progress ? ui.el('p', {class: 'muted small', role: 'status', text: progress}) : null,
     binding.error ? ui.note(binding.error, 'warn') : null,
@@ -551,7 +694,9 @@ function configCard(ctx) {
     ['回滚点', plan.snapshot || '—'],
     ['首次恢复点', state.baseline || '—'],
     ['保持独立', '本项目的固定节点组只包含所选节点，不包含 DIRECT 或自动轮换'],
-    ['临时直连', state.direct_bypass?.has_active
+    ['临时直连', state.direct_bypass?.error ? '清单异常，状态未知'
+      : state.direct_bypass?.cleanup_pending ? '旧连接或 DNS 待清理'
+      : state.direct_bypass?.has_active
       ? '已开启 ' + state.direct_bypass.active_count + ' 组（' + (state.direct_bypass.active_names || []).join('、') + '）'
       : '全部关闭'],
     ['Clash 服务', service.service || '未知'],
@@ -650,7 +795,9 @@ async function audit(ctx) {
   const ok = await ctx.confirm({
     title: '开始完整网络验收？',
     description: '将检查国内直连、海外出口、DNS、IPv6 与防火墙，并演练断网保护。全程需数分钟，期间网络会短暂断开。',
-    note: bypassActive
+    note: ctx.state.direct_bypass?.error || ctx.state.direct_bypass?.cleanup_pending
+      ? '临时直连状态异常或清理未确认，建议先到「临时直连」处理。'
+      : bypassActive
       ? '当前「临时直连」已开启（' + (ctx.state.direct_bypass.active_names || []).join('、') + '）。建议验收前先到「临时直连」关闭，以验收纯严格状态。'
       : undefined,
     confirmText: '开始验收',

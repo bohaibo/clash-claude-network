@@ -139,4 +139,18 @@ Set-AdapterIpv6Binding $script:adapters[0] $false
 Assert-Case (!(Get-AdapterIpv6Enabled $script:adapters[0]) -and $script:bindings[1].Enabled) 'wildcard-like adapter names never affect another adapter'
 Set-AdapterIpv6Binding $script:adapters[0] $true
 Assert-Case (Get-AdapterIpv6Enabled $script:adapters[0]) 'hidden binding instance can be restored'
+$previewAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'preview_state.ps1'),[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'Preview inventory does not parse'}
+foreach($name in @('Get-PreviewProxy','Get-PreviewFirewall')){
+ $function=$previewAst.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$true) | Where-Object {$_.Name -eq $name}
+ Invoke-Expression $function.Extent.Text
+}
+$profiles=@('Domain','Private','Public' | ForEach-Object {[pscustomobject]@{Name=$_;Enabled='True';DefaultOutboundAction='Block'}})
+Assert-Case ((Get-PreviewFirewall @()) -eq '未能确认') 'empty firewall inventory'
+Assert-Case ((Get-PreviewFirewall $profiles) -eq '开启') 'all three profiles'
+$profiles[0].Enabled='False'
+Assert-Case ((Get-PreviewFirewall $profiles) -eq '部分开启') 'mixed firewall'
+$proxy=Get-PreviewProxy '读取失败（未验证）' '未设置' 'fixture.invalid'
+Assert-Case ($proxy.manual -eq '未能确认' -and $proxy.entries -eq '已设置') 'unreadable proxy switch and stored PAC'
+Assert-Case (($proxy | ConvertTo-Json) -notmatch 'fixture') 'proxy value is hidden'
 Write-Output ('Offline system cases passed: '+$script:cases)

@@ -28,6 +28,9 @@ async function parse(response) {
 
 async function request(path, options = {}) {
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener('abort', abort, { once: true });
   const timeout = setTimeout(() => controller.abort(), options.timeout || 30000);
   const headers = { 'Cache-Control': 'no-store', ...(options.headers || {}) };
   if (token) headers['X-CCN-Token'] = token;
@@ -39,12 +42,17 @@ async function request(path, options = {}) {
       cache: 'no-store',
       signal: controller.signal,
     });
+    if (options.archive && response.ok) {
+      if (response.headers.get('Content-Type') !== 'application/zip') throw new ApiError('诊断包格式异常。');
+      return await response.blob();
+    }
     return await parse(response);
   } catch (error) {
     if (error.name === 'AbortError') throw new ApiError('本地界面服务响应超时。');
     if (error instanceof ApiError) throw error;
     throw new ApiError('无法连接本地界面服务。请重新运行「一键网络.cmd」。');
   } finally {
+    options.signal?.removeEventListener('abort', abort);
     clearTimeout(timeout);
   }
 }
@@ -98,7 +106,15 @@ export function post(path, payload = {}, options = {}) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal: options.signal,
     timeout: options.timeout || (path === '/api/update-settings' ? 120000 : 30000),
+  });
+}
+
+export function diagnostics() {
+  return request('/api/diagnostics', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: '{}', archive: true, timeout: 45000,
   });
 }
 

@@ -32,11 +32,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import gui_settings
+import gui_reports
+from gui_reports import read_json, parse_time, tail_text, read_events, job_console
+import local_maintenance
+import network_health
 import node_region
 import region_profile
 import gui_window
 import direct_bypass
 import gist_import
+import private_sync
 import mobile_export
 import yaml
 from app_release import VERSION, ReleaseChecker
@@ -109,16 +114,6 @@ def now_iso():
     return datetime.datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def read_json(path, default=None):
-    path = Path(path)
-    if not path.is_file():
-        return default
-    try:
-        return json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        return default
-
-
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,53 +123,6 @@ def atomic_json(path, value):
         stream.flush()
         os.fsync(stream.fileno())
     replace_file(temporary, path)
-
-
-def read_events(path, limit=400):
-    path = Path(path)
-    if not path.is_file():
-        return []
-    try:
-        text = tail_text(path, limit=800000, lines=max(limit * 4, 1600))
-    except OSError:
-        return []
-    events = []
-    for line in text.splitlines():
-        line = line.strip().lstrip('\ufeff')
-        if not line:
-            continue
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            events.append(value)
-    return events[-limit:]
-
-
-def tail_text(path, limit=24000, lines=140):
-    path = Path(path)
-    if not path.is_file():
-        return ''
-    try:
-        with path.open('rb') as stream:
-            stream.seek(0, os.SEEK_END)
-            size = stream.tell()
-            stream.seek(max(0, size - (limit * 4 + 4)))
-            data = stream.read(limit * 4 + 4).decode('utf-8', errors='replace')
-    except OSError:
-        return ''
-    values = data.splitlines()[-lines:]
-    text = '\n'.join(values)
-    return text[-limit:]
-
-
-def job_console(folder, limit=30000, lines=200):
-    output = '\n'.join(filter(None, (
-        tail_text(folder / 'console.log', limit, lines),
-        tail_text(folder / 'elevated.log', limit, lines),
-    )))
-    return '\n'.join(output.splitlines()[-lines:])[-limit:]
 
 
 def is_admin():
@@ -191,15 +139,6 @@ def mask_ip(value):
         parts = value.split('.')
         return parts[0] + '.' + parts[1] + '.***.***'
     return '***'
-
-
-def parse_time(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def python_console():
@@ -268,12 +207,15 @@ class App:
         self.release_checker = ReleaseChecker(project=self.project, local=self.local)
         self._software_check_running = False
         self.package_results = {}
+        self.maintenance = local_maintenance.Maintenance(self.local)
+        self._maintenance_lock = threading.Lock()
         self.mobile_export_revisions = {}
         self.last_package = None
         self._settings_busy = False
         self._shutdown_requested = False
         self._task_cache = (0.0, None)
         self._service_cache = (0.0, None)
+        self._cleanup_retry = None
         self._nodes_cache = (0.0, None)
         self._recovery_checks = {}
         self.env_state = read_json(self.local / 'env.json', {})
@@ -455,13 +397,20 @@ class App:
             return True
         return not (self.local / (token + '.commit')).is_file()
 
-    def baseline_name(self):
+    def baseline_preview(self):
         import baseline
         try:
             target = baseline.default_snapshot(self.local)
-            return target.name if target else ''
-        except (OSError, ValueError, TypeError):
-            return ''
+            if target:
+                return {'name': target.name, 'status': 'reuse'}
+            if (self.local / 'plan.json').exists() or (self.local / 'baseline' / 'manifest.json').is_file():
+                return {'name': '', 'status': 'unknown'}
+            return {'name': '', 'status': 'create'}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {'name': '', 'status': 'unknown'}
+
+    def baseline_name(self):
+        return self.baseline_preview()['name']
 
     def configured(self):
         plan = self.plan()
@@ -515,7 +464,8 @@ class App:
             "$ErrorActionPreference='SilentlyContinue';"
             "$s=Get-Service -Name clash_verge_service;"
             "$p=@(Get-Process -Name clash-verge -ErrorAction SilentlyContinue).Count;"
-            "[ordered]@{service=if($s){$s.Status.ToString()}else{'NotInstalled'};app_running=($p -gt 0)} | ConvertTo-Json -Compress"
+            "$core=try{@(Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'verge-mihomo').Count -gt 0}catch{$null};"
+            "[ordered]@{service=if($s){$s.Status.ToString()}else{'NotInstalled'};app_running=($p -gt 0);core_running=$core} | ConvertTo-Json -Compress"
         )
         result = {'service': 'Unknown', 'app_running': False}
         try:
@@ -532,149 +482,13 @@ class App:
         return result
 
     def update_summary(self):
-        try:
-            settings = gui_settings.load(self.local)
-        except (ValueError, OSError) as exc:
-            settings = {'version': 1, 'update': {'mode': 'scheduled', 'time': '13:00'}}
-            settings['error'] = str(exc)
-        task = self.task_status()
-        last = read_json(self.local / 'update-result.json', {})
-        if not isinstance(last, dict):
-            last = {}
-        if last.get('note') == 'Review .local reports; invalid source changes are not published.' and not last.get('reason'):
-            last['reason'] = '上次规则更新失败；旧版记录未保存具体失败原因，请重新更新以获取详细报告。'
-        def rule_counts(changes):
-            return {key: {field: value for field, value in row.items()
-                          if field in ('before', 'after', 'added', 'removed', 'ipv4_added', 'ipv4_removed')
-                          and type(value) is int and value >= 0}
-                    for key, row in changes.items()
-                    if key in ('domains', 'ips', 'privateDomains', 'lanCidrs') and isinstance(row, dict)}
-
-        review_id = last.get('review_id', '')
-        reviews = last.get('reviews')
-        review_ready = bool(last.get('large_delta_review_required')
-                            and isinstance(review_id, str) and re.fullmatch(r'[a-f0-9]{64}', review_id)
-                            and isinstance(reviews, list) and reviews and all(isinstance(row, dict) for row in reviews))
-        clean_last = {
-            'success': bool(last.get('success')),
-            'skipped': bool(last.get('skipped')),
-            'reason': str(last.get('reason') or last.get('note') or ''),
-            'error': str(last.get('error') or ''),
-            'time': str(last.get('time') or ''),
-            'unchanged': bool(last.get('unchanged')),
-            'migrated': bool(last.get('migrated')),
-            'chain_profile_updated': bool(last.get('chain_profile_updated')),
-            'chain_traffic_updated': bool(last.get('chain_traffic_updated')),
-            'recovery_only': bool(last.get('recovery_only')),
-            'recovery_required': bool(last.get('recovery_required')),
-            'large_delta_review_required': review_ready,
-            'large_delta_approved': bool(last.get('large_delta_approved')),
-            'review_id': review_id if review_ready else '',
-            'reviews': [rule_counts(row) for row in reviews] if review_ready else [],
-            'mobile_gist_sync': last.get('mobile_gist_sync') if isinstance(last.get('mobile_gist_sync'), dict) else {},
-            'source': 'Loyalsoldier/clash-rules' if last.get('source') == 'Loyalsoldier/clash-rules' else '',
-            'changes': rule_counts(last['changes']) if isinstance(last.get('changes'), dict) else {},
-        }
-        stale = True
-        moment = parse_time(clean_last.get('time'))
-        if clean_last.get('success') and not clean_last.get('skipped') and not clean_last.get('recovery_only') and moment is not None:
-            stale = (datetime.datetime.now().astimezone() - moment).total_seconds() > 24 * 3600
-        elif not clean_last.get('time'):
-            stale = True
-        else:
-            stale = True
-        try:
-            mobile_gist_auto_sync = mobile_export.gist_auto_sync(self.local)
-        except (OSError, ValueError):
-            mobile_gist_auto_sync = None
-        return {
-            'settings': settings,
-            'task': task,
-            'last': clean_last,
-            'stale': stale,
-            'mode': settings.get('update', {}).get('mode', 'scheduled'),
-            'time': settings.get('update', {}).get('time', '13:00'),
-            'days': settings.get('update', {}).get('days', 1),
-            'mobile_gist_auto_sync': mobile_gist_auto_sync,
-        }
+        return gui_reports.update_summary(self.local, self.task_status())
 
     def verification_summary(self):
-        report = read_json(self.local / 'verification.json', {})
-        if not isinstance(report, dict) or not report:
-            return {'available': False}
-        stages = report.get('stages') if isinstance(report.get('stages'), dict) else {}
-        stage_rows = []
-        for name, title in (('firewall-before', '演练前完整防火墙复核'), ('node-outage', '节点故障保护'), ('tun-off', '关闭 TUN、内核保持运行'), ('core-exit', '停核保护'), ('post-recovery', '恢复后复测'), ('firewall-after', '演练后完整防火墙复核')):
-            entry = stages.get(name) if isinstance(stages.get(name), dict) else {}
-            passed = entry.get('success') is True and (not name.startswith('firewall-') or entry.get('full_verified') is True)
-            stage_rows.append({'id': name, 'title': title, 'tested': bool(entry), 'success': passed,
-                               'status': 'passed' if passed else 'unverified' if not entry or entry.get('status') == 'unverified' else 'failed'})
-        egress = report.get('egress') if isinstance(report.get('egress'), dict) else {}
-        checks = []
-        checks.append({'title': '内核运行模式', 'status': 'passed' if report.get('runtime_mode') == 'rule' else 'unknown'})
-        checks.append({'title': '国内网站', 'status': 'passed' if report.get('domestic') else 'unknown'})
-        checks.append({'title': '海外出口地区', 'status': 'passed' if egress.get('country') else 'unknown'})
-        dns = report.get('dns') if isinstance(report.get('dns'), list) else []
-        dns_status = 'passed' if dns and all(x.get('passed') for x in dns) else 'failed' if dns else 'unknown'
-        checks.append({'title': 'DNS A/64/65', 'status': dns_status})
-        checks.append({'title': 'TUN DNS 接管', 'status': 'passed' if report.get('fake_ip_hijack') else 'unknown'})
-        checks.append({'title': 'IPv6 公网阻断', 'status': 'passed' if report.get('ipv6_public_blocked') else 'unknown'})
-        for key, title in (('git', 'Git/GitHub'), ('npm', 'npm'), ('stun', 'UDP STUN')):
-            value = report.get(key) if isinstance(report.get(key), dict) else {}
-            status = value.get('status')
-            if status == 'not-tested':
-                status = 'untested'
-            checks.append({'title': title, 'status': status or 'unknown'})
-        udp = report.get('udp_egress') if isinstance(report.get('udp_egress'), dict) else {}
-        checks.append({'title': 'UDP 出口与节点路由', 'status': 'passed' if udp.get('verified') else 'failed' if udp else 'unknown'})
-        from config_health import source_digest, configuration_revision
-        tested_revision = report.get('configuration_revision')
-        current_revision = configuration_revision(self.local) if tested_revision else None
-        from verification_reports import coverage_for
-        return {
-            'available': True,
-            'source_matches_current': report.get('source_digest') == source_digest(),
-            'configuration_matches_current': tested_revision == current_revision if current_revision else None,
-            'coverage': coverage_for(stages) if stages else 'legacy',
-            'evidence_kind': 'historical-network-test',
-            'current_verified': False,
-            'success': bool(report.get('success')),
-            'time': str(report.get('time') or ''),
-            'run_id': str(report.get('run_id') or ''),
-            'egress': {'country': str(egress.get('country') or ''), 'city': str(egress.get('city') or '')},
-            'dns_failed': dns_status == 'failed',
-            'dns_status': dns_status,
-            'stages': stage_rows,
-            'checks': checks,
-            'not_tested': [str(x) for x in report.get('not_tested', []) if isinstance(x, str)],
-            'limitations': [
-                '未测试浏览器 WebRTC、浏览器指纹、Claude 网页与账号可用性。',
-                '未测试 Docker 容器、WSL 和虚拟机内部出口。',
-                '通过检测只代表当时观测到的结果，不保证未来所有应用或线路。',
-            ],
-        }
+        return gui_reports.verification_summary(self.local)
 
     def reconfigure_runs(self):
-        root = self.local / 'reconfigure-runs'
-        rows = []
-        if not root.is_dir():
-            return rows
-        for folder in sorted(root.iterdir(), key=lambda p: p.name, reverse=True)[:8]:
-            if not folder.is_dir():
-                continue
-            status = read_json(folder / 'status.json', {})
-            if not isinstance(status, dict):
-                continue
-            rows.append({
-                'id': folder.name[:8],
-                'stage': str(status.get('stage') or ''),
-                'success': bool(status.get('success')),
-                'error': str(status.get('error') or ''),
-                'record_warning': str(status.get('record_warning') or ''),
-                'time': datetime.datetime.fromtimestamp(folder.stat().st_mtime).astimezone().isoformat(timespec='seconds'),
-                'recovered': (folder / 'recovery-result.json').is_file(),
-            })
-        return rows
+        return gui_reports.reconfigure_runs(self.local)
 
     def configuration_preview(self):
         cached = getattr(self, '_preview_cache', None)
@@ -708,7 +522,9 @@ class App:
             import preview_config
             current.update(preview_config.network(config))
             import config_health
-            current['health'] = config_health.inspect(config, current, self.plan())
+            plan = self.plan()
+            current.update(network_health.inventory(root, plan))
+            current['health'] = config_health.inspect(config, current, plan)
         except (OSError, ValueError, RuntimeError, TypeError):
             pass
         for name, relative in [('git', '.gitconfig'), ('npm', '.npmrc'), ('docker', '.docker/config.json')]:
@@ -835,6 +651,7 @@ class App:
                 snapshot_ok = (target / 'manifest.json').is_file()
             except (OSError, ValueError):
                 snapshot_name = ''
+        recovery = self.baseline_preview()
         plan_view = {
             'exists': bool(plan),
             'node': str(plan.get('node') or ''),
@@ -851,7 +668,7 @@ class App:
             last_run = {}
         applied = read_json(self.local / 'configuration-applied.json', {})
         applied_at = applied.get('configuration_time') if isinstance(applied, dict) else ''
-        return {
+        state = {
             'configuration_time': str(applied_at or last_run.get('configuration_time') or '')[:80] if configured else '',
             'preview': values['preview'],
             'capabilities': {'managed_chain': True, 'static_exit': True, 'static_direct': True, 'gist_import': True, 'direct_bypass': True},
@@ -864,7 +681,8 @@ class App:
             'mobile_gist': self.mobile_gist_status(plan),
             'mobile_export': self.mobile_export_status(plan),
             'plan': plan_view,
-            'baseline': self.baseline_name(),
+            'baseline': recovery['name'],
+            'baseline_status': recovery['status'],
             'snapshots': self.snapshots(),
             'verification': self.verification_summary(),
             'update': values['update'],
@@ -901,6 +719,8 @@ class App:
             },
             'collection': collection,
         }
+        state['network_health'] = network_health.summarize(state)
+        return state
 
     def log_files(self):
         error_rows = []
@@ -1004,6 +824,8 @@ class App:
                         'topology': str(chain.get('topology') or ''),
                         'has_saved_gist': uid in saved_gist_sources,
                     }
+                    if uid in saved_gist_sources and private_sync.vault(self.local, saved_gist_sources[uid]['url']).is_file():
+                        clean_row['chain']['private_saved'] = True
                     if chain.get('direct') is True:
                         clean_row['chain']['direct'] = True
                     else:
@@ -1280,6 +1102,12 @@ class App:
                 }
                 if replace_uid:
                     chain_payload['replace_uid'] = replace_uid
+                if 'private_groups' in staged:
+                    try:
+                        private_sync.checked(self.local, staged['private_groups'])
+                    except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+                        raise ApiError(409, '临时直连清单已变化或预览失效，请重新读取。') from None
+                    chain_payload['private_groups'] = staged['private_groups']
                 params['chain'] = chain_payload
             elif payload.get('chain') is not None:
                 chain=payload['chain']
@@ -1831,6 +1659,26 @@ class App:
                 raise ApiError(504, '软件更新检查超时，请重试。')
             return self.software_summary()
 
+    def maintain_local(self, payload):
+        if not self._maintenance_lock.acquire(blocking=False):
+            raise ApiError(409, '存储扫描或清理正在进行。')
+        try:
+            action = payload.get('action')
+            if action == 'inspect':
+                return local_maintenance.inspect(self.local)
+            if action == 'preview':
+                return self.maintenance.preview(payload.get('category'), payload.get('days'), self.package_results)
+            if action == 'clean' and payload.get('confirm') == 'CLEAN':
+                with self.settings_operation():
+                    return self.maintenance.clean(payload.get('token'), self.package_results)
+            raise ApiError(400, '无效的存储操作或缺少确认。')
+        except ValueError as exc:
+            raise ApiError(409, str(exc)) from None
+        except OSError:
+            raise ApiError(409, '无法访问本地文件，请检查权限后重新扫描。') from None
+        finally:
+            self._maintenance_lock.release()
+
     def export_package(self):
         with self.settings_operation():
             try:
@@ -1909,9 +1757,33 @@ class App:
 
     def mobile_gist_status(self, plan):
         try:
-            return mobile_export.binding_status(self.local, plan, mobile_export.gist_binding(self.local, plan))
+            binding = mobile_export.gist_binding(self.local, plan)
+            status = mobile_export.binding_status(self.local, plan, binding)
+            if binding.get('url') and self.upload_vault(plan, binding['url']).is_file():
+                status['private_saved'] = True
+            return status
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return {'error': '无法读取本机 Secret Gist 绑定记录。'}
+
+    def upload_vault(self, plan, url):
+        return private_sync.vault(self.local, url, 'upload:' + mobile_export.mobile_scope(plan))
+
+    def forget_private(self, payload):
+        with self.settings_operation():
+            uid = payload.get('saved_uid')
+            if uid:
+                entry = gist_import.saved_source(self.local, uid)
+                if not entry:
+                    raise ApiError(409, '请刷新导入配置。')
+                path = private_sync.vault(self.local, entry['url'])
+            else:
+                plan = self.plan()
+                url = mobile_export.gist_binding(self.local, plan).get('url')
+                if not url or payload.get('gist_url') != url:
+                    raise ApiError(409, '请刷新当前绑定。')
+                path = self.upload_vault(plan, url)
+            path.unlink(missing_ok=True)
+            return {'forgotten': True}
 
     def manage_mobile_gist(self, payload):
         action = payload.get('action')
@@ -1926,11 +1798,12 @@ class App:
                 if destination != binding.get('url'):
                     raise ApiError(409, '当前绑定已变化，请刷新界面。')
                 if action == 'unbind':
+                    self.upload_vault(plan, destination).unlink(missing_ok=True)
                     mobile_export.remove_gist_binding(self.local, plan)
                     return {}
                 binding['auto_sync'] = action == 'enable'
                 mobile_export.save_gist_binding(self.local, plan, binding)
-                return mobile_export.binding_status(self.local, plan, binding)
+                return self.mobile_gist_status(plan)
             except (OSError, ValueError, TypeError, KeyError):
                 raise ApiError(409, '无法更新本机 Secret Gist 绑定记录。') from None
 
@@ -1979,7 +1852,24 @@ class App:
         elif not isinstance(target_url, str):
             raise ApiError(400, '请输入有效的 GitHub Secret Gist 链接。')
         try:
-            return gist_import.preview_from_url(self.local, target_url, replace_uid=replace_uid)
+            options = {}
+            if payload.get('use_saved_private') is True:
+                if not replace_uid:
+                    raise ApiError(400, '请先选择已保存的配置。')
+                saved = private_sync.recall(private_sync.vault(self.local, target_url))
+                options = dict(password=saved['password'], switches=saved.get('switches') is True)
+            elif 'private_password' in payload:
+                options = dict(password=payload['private_password'], switches=payload.get('restore_switches', False))
+                if not isinstance(options['password'], str):
+                    raise ApiError(400, '请输入私人配置同步密码。')
+            result = gist_import.preview_from_url(self.local, target_url, replace_uid=replace_uid, **options)
+            if options and payload.get('remember_private') is True:
+                url = gist_import.parse_gist_url(target_url)['canonical_url']
+                result['private_saved'] = private_sync.remember(private_sync.vault(self.local, url),
+                    options['password'], switches=options['switches'])
+            return result
+        except (private_sync.SyncError, direct_bypass.BypassError) as exc:
+            raise ApiError(400, str(exc)) from None
         except gist_import.GistImportError as exc:
             message = str(exc)
             status = 502 if any(k in message for k in ('无法下载', '找不到该 Secret Gist', '重定向')) else 400
@@ -2002,6 +1892,24 @@ class App:
             if status.get('id') != identifier or not set(platforms) <= set(status['current']):
                 raise ApiError(409, '待同步的文件已过期，请按当前配置重新生成。')
             _, revisions = self.mobile_export_revisions[identifier]
+            options = {}
+            quick = payload.get('use_saved_private') is True
+            password = payload.get('private_password')
+            if 'private_password' in payload or quick:
+                if 'android' not in platforms:
+                    raise ApiError(400, '同步 Windows 私人配置需要同时生成 Android 配置。')
+                try:
+                    if quick:
+                        if not destination or mobile_export.gist_binding(self.local, plan).get('url') != destination:
+                            raise ApiError(409, '快捷上传仅适用于原绑定地址，请刷新。')
+                        saved = private_sync.recall(self.upload_vault(plan, destination))
+                        if sorted(platforms) != saved.get('platforms'):
+                            raise ApiError(409, '上传文件范围有变化，请重新勾选加密同步并确认。')
+                        password = saved['password']
+                    options['encrypted'] = private_sync.seal(self.local, password,
+                                                             payload.get('private_revision'))
+                except (private_sync.SyncError, direct_bypass.BypassError) as exc:
+                    raise ApiError(400, str(exc)) from None
             try:
                 previous = mobile_export.gist_binding(self.local, plan)
                 bound = previous.get('url')
@@ -2009,25 +1917,37 @@ class App:
                     raise ApiError(409, '该配置已经绑定 Secret Gist，请刷新界面并同步到原地址。')
                 files = {platform: self.mobile_download(identifier, platform)[0] for platform in platforms}
                 try:
-                    binding = mobile_export.publish_gist(self.local, plan, files, bound or destination, revisions)
+                    binding = mobile_export.publish_gist(self.local, plan, files, bound or destination, revisions, **options)
                 except mobile_export.ExportError as exc:
                     mobile_export.record_sync_failure(self.local, plan, previous, revisions, platforms, str(exc))
                     raise ApiError(502, str(exc)) from None
             except (OSError, ValueError):
                 raise ApiError(500, '无法读写本机 Secret Gist 绑定记录，请在 GitHub 核对同步结果。') from None
-            return {'gist_url': binding['url'], 'binding': mobile_export.binding_status(self.local, plan, binding)}
+            result = {'gist_url': binding['url']}
+            if options and not quick:
+                path = self.upload_vault(plan, binding['url'])
+                if payload.get('remember_private') is True:
+                    result['private_saved'] = private_sync.remember(path, password, platforms=sorted(platforms))
+                else:
+                    path.unlink(missing_ok=True)
+            result['binding'] = self.mobile_gist_status(plan)
+            return result
 
     def direct_bypass_status(self):
         try:
-            return direct_bypass.summarize_state(self.local)
+            state = direct_bypass.summarize_state(self.local)
+            retry = self._cleanup_retry
+            state['cleanup_pending'] = bool(retry and retry[0] == state['revision'])
+            return state
         except Exception:
             return direct_bypass.default_state() | {
-                'active_count': 0, 'active_names': [], 'active_rule_count': 0, 'has_active': False,
+                'active_count': None, 'active_names': [], 'active_rule_count': None, 'has_active': None,
+                'error': '无法读取临时直连清单，内核状态未知。请保留原文件，修复或从可信备份恢复 .local/direct-bypass.json 后刷新。',
             }
 
     def save_direct_bypass(self, payload):
         action = str(payload.get('action') or 'apply')
-        if action not in ('apply', 'disable_all'):
+        if action not in ('apply', 'disable_all', 'retry_cleanup'):
             raise ApiError(400, '不支持的临时直连操作。')
         with self._lock:
             if self.active_job or self._recovered_job() or self._settings_busy or self.stopping or self._shutdown_requested:
@@ -2040,21 +1960,35 @@ class App:
                 raise ApiError(409, '故障演练恢复尚未确认，请先完成恢复。')
             self._settings_busy = True
         try:
-            if action == 'disable_all':
-                current = direct_bypass.load_state(self.local)
-                for group in current['groups']:
-                    group['enabled'] = False
-                target_state = current
-            else:
+            revision = payload.get('revision')
+            if action == 'retry_cleanup':
+                with operation_lock(self.local):
+                    direct_bypass.checked_state(self.local, revision)
+                    retry = self._cleanup_retry
+                    if not retry or retry[0] != revision:
+                        raise ApiError(409, '清理记录已失效，请刷新状态。')
+                    result = direct_bypass.cleanup_result(*retry[1])
+                    if result['cleanup']['complete'] and result['dns_flushed']:
+                        self._cleanup_retry = None
+                    elif result['cleanup']['complete']:
+                        self._cleanup_retry = (revision, (retry[1][0], None, None))
+                    return dict(result, success=True, state=self.direct_bypass_status())
+            target_state = None
+            if action == 'apply':
                 groups = payload.get('groups')
                 if not isinstance(groups, list):
                     raise ApiError(400, '请提供有效的临时直连分组列表。')
                 target_state = {'version': 1, 'groups': groups}
-            result = direct_bypass.apply_state_to_live(target_state, local=self.local)
+            result = direct_bypass.apply_state_to_live(target_state, revision=revision, local=self.local)
+            retry = result.pop('_retry', None)
+            self._cleanup_retry = (result['state']['revision'], retry) if retry else None
+            result['state']['cleanup_pending'] = bool(retry)
             with self._lock:
                 self._preview_cache = None
                 self.invalidate_background()
             return result
+        except OSError:
+            raise ApiError(500, '临时直连文件读写失败，请刷新并检查文件权限。') from None
         except direct_bypass.BypassError as exc:
             raise ApiError(400, str(exc)) from None
         except (AssertionError, ValueError, RuntimeError) as exc:
@@ -2516,12 +2450,20 @@ def make_handler(app):
                         self._json(app.request_software_check(wait=True))
                     else:
                         self._json(app.request_software_check(), 202)
+                elif parsed.path == '/api/maintenance':
+                    self._json(app.maintain_local(payload))
+                elif parsed.path == '/api/diagnostics':
+                    data = network_health.diagnostic_zip(app.app_state(wait=True))
+                    self._send(200, data, 'application/zip',
+                               {'Content-Disposition': 'attachment; filename="network-diagnostics.zip"'})
                 elif parsed.path == '/api/package':
                     self._json(app.export_package())
                 elif parsed.path == '/api/mobile-export':
                     self._json(app.export_mobile())
                 elif parsed.path == '/api/mobile-gist':
                     self._json(app.sync_mobile_gist(payload))
+                elif parsed.path == '/api/forget-private':
+                    self._json(app.forget_private(payload))
                 elif parsed.path == '/api/find-mobile-gists':
                     try:
                         self._json({'gists': mobile_export.find_mobile_gists()})

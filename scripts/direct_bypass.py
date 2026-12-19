@@ -1,11 +1,12 @@
 """Local-only temporary direct bypass rules (IP/domain/process) with strict safety checks.
 
-Rules live exclusively under .local/direct-bypass.json, are never published to Git or
-mobile/Gist exports, and are injected strictly AFTER Claude protection and BEFORE
+Rules stay out of mobile profiles. Explicit Windows sync encrypts a separate copy.
+Runtime rules are injected strictly AFTER Claude protection and BEFORE
 GEOSITE,geolocation-!cn so Claude traffic and IPv6 blocking invariants stay intact.
 """
 from checks import require
 from atomic_files import replace_file
+import hashlib, time
 import copy, datetime, ipaddress, json, os, re, subprocess, uuid
 from pathlib import Path, PureWindowsPath
 
@@ -213,32 +214,53 @@ def state_path(local=LOCAL):
 
 
 def load_state(local=LOCAL):
-    """Load the direct-bypass groups saved on this machine."""
-    path = state_path(local)
-    base = default_state()
-    if path.is_file():
-        try:
-            raw = json.loads(path.read_text(encoding='utf-8-sig'))
-        except (OSError, ValueError):
-            raw = {}
-        if isinstance(raw, dict):
-            if isinstance(raw.get('updated_at'), str):
-                base['updated_at'] = raw['updated_at']
-            raw_groups = raw.get('groups')
-            if isinstance(raw_groups, list):
-                pol = _claude_policy()
-                parsed = []
-                seen = set()
-                for entry in raw_groups:
-                    try:
-                        item = validate_group(entry, policy=pol)
-                    except BypassError:
-                        continue
-                    if item['id'] not in seen:
-                        seen.add(item['id'])
-                        parsed.append(item)
-                base['groups'] = parsed
-    return base
+    """Only a missing file represents a new installation."""
+    try:
+        data = state_path(local).read_bytes()
+    except FileNotFoundError:
+        return default_state()
+    return decode_state(data)
+
+
+def decode_state(data):
+    """Use identical validation for local and decrypted group lists."""
+    try:
+        raw = json.loads(data.decode('utf-8-sig'))
+        if (not isinstance(raw, dict) or type(raw.get('version')) is not int or raw['version'] != 1
+                or not isinstance(raw.get('groups'), list) or len(raw['groups']) > MAX_GROUPS
+                or not isinstance(raw.get('updated_at', ''), str)):
+            raise ValueError()
+        policy = _claude_policy()
+        groups = []
+        seen = set()
+        for entry in raw['groups']:
+            if (not isinstance(entry, dict) or not isinstance(entry.get('id'), str)
+                    or not entry['id'].strip() or not isinstance(entry.get('name'), str)
+                    or type(entry.get('enabled')) is not bool
+                    or any(not isinstance(entry.get(k, []), list)
+                           or any(not isinstance(v, str) for v in entry.get(k, []))
+                           for k in ('ips', 'domains', 'processes'))):
+                raise ValueError()
+            group = validate_group(entry, policy=policy)
+            if group['id'] in seen:
+                raise ValueError()
+            seen.add(group['id'])
+            groups.append(group)
+        build_temp_direct_payload(groups)
+        return dict(version=1, updated_at=raw.get('updated_at', ''), groups=groups)
+    except ValueError:
+        raise BypassError('临时直连文件异常，已保留原文件。请修复后刷新。') from None
+
+
+def state_revision(state):
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def checked_state(local, revision):
+    state = load_state(local)
+    if revision != state_revision(state):
+        raise RuntimeError('临时直连清单已变化，请刷新后重新打开编辑器。')
+    return state
 
 
 def save_state(state, local=LOCAL):
@@ -381,6 +403,7 @@ def summarize_state(local=LOCAL):
     payload = build_temp_direct_payload(state['groups'])
     return {
         'version': state['version'],
+        'revision': state_revision(state),
         'updated_at': state['updated_at'],
         'groups': state['groups'],
         'active_count': len(active),
@@ -445,23 +468,34 @@ def flush_matching_connections(root, old_payload, new_payload, *, api_fn=None):
     old_rules = set((old_payload or {}).get('rules', []))
     new_rules = set((new_payload or {}).get('rules', []))
     targets = _extract_targets({'rules': old_rules ^ new_rules})
+    result = dict(closed=0, failed=0, complete=True, timed_out=False, unavailable=False)
     if not any(targets):
-        return 0
-    closed = 0
+        return result
+    deadline = time.monotonic() + 12
     try:
-        snapshot = call_api(root, 'GET', '/connections', timeout=8.0) or {}
+        snapshot = call_api(root, 'GET', '/connections', timeout=8.0)
+        connections = snapshot.get('connections')
+        if not isinstance(connections, list):
+            raise ValueError()
     except Exception:
-        return 0
-    for conn in snapshot.get('connections') or []:
-        cid = conn.get('id') if isinstance(conn, dict) else None
-        if not cid or not _connection_matches(conn, targets):
+        return dict(result, complete=False, unavailable=True)
+    for conn in connections:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return dict(result, complete=False, timed_out=True)
+        if not isinstance(conn, dict) or not isinstance(conn.get('metadata'), dict) or not conn.get('id'):
+            result['complete'] = False
+            result['unavailable'] = True
+            continue
+        if not _connection_matches(conn, targets):
             continue
         try:
-            call_api(root, 'DELETE', f'/connections/{cid}', timeout=5.0)
-            closed += 1
+            call_api(root, 'DELETE', '/connections/' + conn['id'], timeout=min(5.0, remaining))
+            result['closed'] += 1
         except Exception:
-            pass
-    return closed
+            result['complete'] = False
+            result['failed'] += 1
+    return result
 
 
 def flush_windows_dns():
@@ -574,16 +608,31 @@ def _extract_rule_data(previous):
     }
 
 
-def apply_state_to_live(new_state, *, local=LOCAL):
+def cleanup_result(root, old_payload, new_payload):
+    cleanup = flush_matching_connections(root, old_payload, new_payload)
+    return dict(cleanup=cleanup, closed_connections=cleanup['closed'], dns_flushed=flush_windows_dns())
+
+
+def apply_state_to_live(new_state, *, revision, local=LOCAL):
     """Validate, persist, rebuild with Mihomo -t check, hot-reload via pipe, and flush caches."""
+    from operation_lock import operation_lock
+
+    with operation_lock(local):
+        current = checked_state(local, revision)
+        if new_state is None:
+            new_state = current
+            for group in current['groups']:
+                group['enabled'] = False
+        return _apply_locked(new_state, local, revision)
+
+
+def _apply_locked(new_state, local, revision):
     import client as c
     import update as u
     import chain_profile
     import managed_chain
-    from operation_lock import operation_lock
     from safe_yaml import dumps as yaml_dumps
 
-    # Validate full payload before acquiring locks or touching files.
     pol = _claude_policy()
     groups = [validate_group(g, policy=pol) for g in new_state['groups']]
     if len(groups) > MAX_GROUPS:
@@ -598,129 +647,123 @@ def apply_state_to_live(new_state, *, local=LOCAL):
         'groups': groups,
     }
 
-    with operation_lock(local):
-        plan_path = Path(local) / 'plan.json'
-        if not plan_path.is_file():
-            save_state(clean_state, local)
-            return {
-                'success': True,
-                'reloaded': False,
-                'applied_to_clash': False,
-                'closed_connections': 0,
-                'dns_flushed': False,
-                'note': '已保存临时直连清单；当前尚未完成网络配置，配置后将自动生效。',
-                'state': summarize_state(local),
-            }
-        plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
-        root = c.root_path(plan['root'])
-        profiles = c.load(root / 'profiles.yaml')
-        selected = next((x for x in profiles.get('items', []) if x.get('uid') == plan['subscription_uid']), None)
-        if selected is None or (selected.get('option') or {}).get('script') != plan['script_uid']:
-            raise BypassError('Clash 订阅关联已变化，请先在「一键配置」重新配置后再调整临时直连。')
-        entry = next((x for x in profiles.get('items', []) if x.get('uid') == plan['script_uid']), None)
-        require(entry is not None and entry.get('file') == plan['script_file'], '配置脚本已移除或关联文件已改变；请重新配置。')
-
-        inputs = u.update_inputs(root, profiles, selected)
-        script_path = c.safe_file(root, 'profiles/' + plan['script_file'])
-        old_script = script_path.read_text(encoding='utf-8')
-        old_runtime = (root / 'clash-verge.yaml').read_bytes()
-        _, _, previous, wrapped_node = c.parse_project_wrapper(old_script)
-        require(wrapped_node == plan['node'], 'Project script node changed; reconfiguration required')
-        old_payload = previous.get('tempDirect')
-
-        rule_data = _extract_rule_data(previous)
-        sources_path = Path(local) / 'sources.json'
-        metadata = (
-            json.loads(sources_path.read_text(encoding='utf-8-sig'))
-            if sources_path.is_file()
-            else rule_data['ruleSources']
-        )
-
-        record = None
-        managed = None
-        if plan.get('chain'):
-            record = managed_chain.registered(root, profiles, plan['subscription_uid'], Path(local))
-            require(record is not None, 'Managed chain registration missing')
-            managed_chain.check_source(root, record)
-
-        item = c.select(root, plan['node'], plan['subscription_uid'], profiles)
-        if record:
-            original = managed_chain.source(root, profiles, record)
-            wrapper, text, candidate, _ = c.build(
-                root, item, plan['node'], rule_data, original=original, temp_direct=new_payload,
-            )
-            source_text = yaml_dumps(original, allow_unicode=True, sort_keys=False)
-            managed = {
-                'record': managed_chain.refreshed(record, source_text, root, profiles),
-                'text': source_text,
-                'before': c.safe_file(root, 'profiles/' + record['file']).read_bytes(),
-            }
-        else:
-            wrapper, text, candidate, _ = c.build(
-                root, item, plan['node'], rule_data, temp_direct=new_payload,
-            )
-
-        chain = None if record else chain_profile.prepare_update(Path(local), root, profiles, plan, candidate)
-        if chain:
-            chain_profile.validate_native(chain['config'], c.actual_core(), root, Path(local) / 'chain-validation')
-
-        companion_ctxs = _companion_contexts_for_bypass(root, profiles, plan, local)
-        companions = []
-        for ctx in companion_ctxs:
-            comp_item = ctx['item']
-            comp_rec = ctx['record']
-            comp_data = _extract_rule_data(ctx['previous'])
-            if comp_rec:
-                comp_orig = managed_chain.source(root, profiles, comp_rec)
-                comp_wrap, comp_text, _, _ = c.build(
-                    root, comp_item, ctx['node'], comp_data, original=comp_orig, temp_direct=new_payload,
-                )
-            else:
-                c.select(root, ctx['node'], comp_item['uid'], profiles)
-                comp_wrap, comp_text, _, _ = c.build(
-                    root, comp_item, ctx['node'], comp_data, temp_direct=new_payload,
-                )
-            comp_entry = {
-                'uid': comp_item['uid'],
-                'node': ctx['node'],
-                'script_file': ctx['script_file'],
-                'script': comp_wrap,
-                'runtime': comp_text,
-                'before': {ctx['script_file']: ctx['script_before']},
-            }
-            if comp_rec:
-                comp_src = yaml_dumps(comp_orig, allow_unicode=True, sort_keys=False)
-                comp_entry.update(
-                    source_file=comp_rec['file'],
-                    source=comp_src,
-                    record=managed_chain.refreshed(comp_rec, comp_src, root, profiles),
-                )
-                comp_entry['before'][comp_rec['file']] = c.safe_file(root, 'profiles/' + comp_rec['file']).read_bytes()
-            companions.append(comp_entry)
-
-        c.assert_preparation_inputs(root, inputs)
-        require(
-            c.load(root / 'profiles.yaml') == profiles
-            and script_path.read_text(encoding='utf-8') == old_script
-            and (root / 'clash-verge.yaml').read_bytes() == old_runtime,
-            'Client configuration changed during update',
-        )
-
-        active = u.publish(plan, profiles, wrapper, text, metadata, chain, managed, companions,
-                           direct_state=clean_state)
-        closed = flush_matching_connections(root, old_payload, new_payload) if active else 0
-        dns_flushed = flush_windows_dns() if active else False
+    plan_path = Path(local) / 'plan.json'
+    if not plan_path.is_file():
+        save_state(clean_state, local)
         return {
             'success': True,
-            'reloaded': active,
-            'applied_to_clash': True,
-            'closed_connections': closed,
-            'dns_flushed': dns_flushed,
-            'note': (
-                ('已热重载到 Clash 内核并刷新系统 DNS 缓存。' if dns_flushed
-                 else '已热重载到 Clash 内核，系统 DNS 缓存刷新未确认。')
-                if active else
-                '已更新项目配置脚本（当前在 Clash Verge 中启用的不是本项目订阅，切换回本项目订阅后生效）。'
-            ),
+            'reloaded': False,
+            'applied_to_clash': False,
+            'closed_connections': 0,
+            'dns_flushed': False,
+            'note': '已保存临时直连清单；当前尚未完成网络配置，配置后将自动生效。',
             'state': summarize_state(local),
         }
+    plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
+    root = c.root_path(plan['root'])
+    profiles = c.load(root / 'profiles.yaml')
+    selected = next((x for x in profiles.get('items', []) if x.get('uid') == plan['subscription_uid']), None)
+    if selected is None or (selected.get('option') or {}).get('script') != plan['script_uid']:
+        raise BypassError('Clash 订阅关联已变化，请先在「一键配置」重新配置后再调整临时直连。')
+    entry = next((x for x in profiles.get('items', []) if x.get('uid') == plan['script_uid']), None)
+    require(entry is not None and entry.get('file') == plan['script_file'], '配置脚本已移除或关联文件已改变；请重新配置。')
+
+    inputs = u.update_inputs(root, profiles, selected)
+    script_path = c.safe_file(root, 'profiles/' + plan['script_file'])
+    old_script = script_path.read_text(encoding='utf-8')
+    old_runtime = (root / 'clash-verge.yaml').read_bytes()
+    _, _, previous, wrapped_node = c.parse_project_wrapper(old_script)
+    require(wrapped_node == plan['node'], 'Project script node changed; reconfiguration required')
+    old_payload = previous.get('tempDirect')
+
+    rule_data = _extract_rule_data(previous)
+    sources_path = Path(local) / 'sources.json'
+    metadata = (
+        json.loads(sources_path.read_text(encoding='utf-8-sig'))
+        if sources_path.is_file()
+        else rule_data['ruleSources']
+    )
+
+    record = None
+    managed = None
+    if plan.get('chain'):
+        record = managed_chain.registered(root, profiles, plan['subscription_uid'], Path(local))
+        require(record is not None, 'Managed chain registration missing')
+        managed_chain.check_source(root, record)
+
+    item = c.select(root, plan['node'], plan['subscription_uid'], profiles)
+    if record:
+        original = managed_chain.source(root, profiles, record)
+        wrapper, text, candidate, _ = c.build(
+            root, item, plan['node'], rule_data, original=original, temp_direct=new_payload,
+        )
+        source_text = yaml_dumps(original, allow_unicode=True, sort_keys=False)
+        managed = {
+            'record': managed_chain.refreshed(record, source_text, root, profiles),
+            'text': source_text,
+            'before': c.safe_file(root, 'profiles/' + record['file']).read_bytes(),
+        }
+    else:
+        wrapper, text, candidate, _ = c.build(
+            root, item, plan['node'], rule_data, temp_direct=new_payload,
+        )
+
+    chain = None if record else chain_profile.prepare_update(Path(local), root, profiles, plan, candidate)
+    if chain:
+        chain_profile.validate_native(chain['config'], c.actual_core(), root, Path(local) / 'chain-validation')
+
+    companion_ctxs = _companion_contexts_for_bypass(root, profiles, plan, local)
+    companions = []
+    for ctx in companion_ctxs:
+        comp_item = ctx['item']
+        comp_rec = ctx['record']
+        comp_data = _extract_rule_data(ctx['previous'])
+        if comp_rec:
+            comp_orig = managed_chain.source(root, profiles, comp_rec)
+            comp_wrap, comp_text, _, _ = c.build(
+                root, comp_item, ctx['node'], comp_data, original=comp_orig, temp_direct=new_payload,
+            )
+        else:
+            c.select(root, ctx['node'], comp_item['uid'], profiles)
+            comp_wrap, comp_text, _, _ = c.build(
+                root, comp_item, ctx['node'], comp_data, temp_direct=new_payload,
+            )
+        comp_entry = {
+            'uid': comp_item['uid'],
+            'node': ctx['node'],
+            'script_file': ctx['script_file'],
+            'script': comp_wrap,
+            'runtime': comp_text,
+            'before': {ctx['script_file']: ctx['script_before']},
+        }
+        if comp_rec:
+            comp_src = yaml_dumps(comp_orig, allow_unicode=True, sort_keys=False)
+            comp_entry.update(
+                source_file=comp_rec['file'],
+                source=comp_src,
+                record=managed_chain.refreshed(comp_rec, comp_src, root, profiles),
+            )
+            comp_entry['before'][comp_rec['file']] = c.safe_file(root, 'profiles/' + comp_rec['file']).read_bytes()
+        companions.append(comp_entry)
+
+    c.assert_preparation_inputs(root, inputs)
+    require(
+        c.load(root / 'profiles.yaml') == profiles
+        and script_path.read_text(encoding='utf-8') == old_script
+        and (root / 'clash-verge.yaml').read_bytes() == old_runtime,
+        'Client configuration changed during update',
+    )
+
+    checked_state(local, revision)
+    active = u.publish(plan, profiles, wrapper, text, metadata, chain, managed, companions,
+                       direct_state=clean_state)
+    result = dict(success=True, reloaded=active, applied_to_clash=True,
+                  closed_connections=0, dns_flushed=False, state=summarize_state(local))
+    if active:
+        result.update(cleanup_result(root, old_payload, new_payload))
+        if not result['cleanup']['complete'] or not result['dns_flushed']:
+            result['_retry'] = ((root, None, None) if result['cleanup']['complete']
+                                else (root, old_payload, new_payload))
+    else:
+        result['note'] = '已更新项目配置脚本，切换回本项目订阅后生效。'
+    return result
