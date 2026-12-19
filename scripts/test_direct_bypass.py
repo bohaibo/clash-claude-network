@@ -15,6 +15,18 @@ import gui_server
 import mobile_export
 
 
+class BypassRuntimeSettingsTests(unittest.TestCase):
+    def test_preserves_verge_settings_without_replacing_protection(self):
+        candidate = {'tun': {'strict-route': True}, 'rules': ['PROCESS-NAME,ExampleApp.exe,DIRECT']}
+        effective = {'tun': {'mtu': 1500, 'strict-route': False}, 'unified-delay': False,
+                     'external-controller-cors': {'allow-origins': []}, 'rules': []}
+        client.preserve_bypass_settings(candidate, effective)
+        self.assertEqual(candidate['tun'], {'strict-route': True, 'mtu': 1500})
+        self.assertFalse(candidate['unified-delay'])
+        self.assertEqual(candidate['external-controller-cors'], effective['external-controller-cors'])
+        self.assertEqual(candidate['rules'], ['PROCESS-NAME,ExampleApp.exe,DIRECT'])
+
+
 def _run_secure_main(base, data, node='Chosen'):
     script = (client.PROJECT / 'assets/secure-main.js').read_text(encoding='utf-8')
     code = (

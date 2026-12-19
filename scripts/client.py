@@ -357,8 +357,16 @@ def api(root,method,path,body=None,timeout=15.0):
    decoded+=value[:size];value=value[size+2:]
   value=decoded
  return json.loads(value) if value else None
+def preserve_bypass_settings(candidate,effective):
+ # Verge adds these client settings after running the profile script.
+ for key in ('unified-delay','external-controller-cors'):
+  if key in effective:candidate[key]=copy.deepcopy(effective[key])
+ if 'mtu' in effective.get('tun',{}) and isinstance(candidate.get('tun'),dict):
+  candidate['tun']['mtu']=effective['tun']['mtu']
+
 @timed("config.build")
 def build(root,item,node,data=None,*,runtime=None,profiles=None,original=None,temp_direct=...):
+ bypass_update=temp_direct is not ...
  original=original if original is not None else load(safe_file(root,'profiles/'+item['file']));config=copy.deepcopy(original)
  effective=load(root/'clash-verge.yaml')
  for key in ('mixed-port','port','socks-port','allow-lan','log-level','external-controller','external-controller-pipe','secret','find-process-mode','profile'):
@@ -438,7 +446,9 @@ def build(root,item,node,data=None,*,runtime=None,profiles=None,original=None,te
  with stage('config.enhancement'):
   result=subprocess.run([nodebin,'-e',runner,str(path)],input=json.dumps(config),capture_output=True,text=True,encoding='utf-8',timeout=30)
   require(result.returncode==0,'Existing or generated enhancement script failed; no changes published')
- candidate=json.loads(result.stdout);validate(candidate,original,node)
+ candidate=json.loads(result.stdout)
+ if bypass_update:preserve_bypass_settings(candidate,effective)
+ validate(candidate,original,node)
  text=yaml_dumps(candidate,allow_unicode=True,sort_keys=False);check=LOCAL/'candidate.yaml';check.write_text(text,encoding='utf-8')
  require(all((root/name).is_file() for name in ('geosite.dat','geoip.dat')),'缺少本机 geosite.dat 或 geoip.dat；请先在 Clash 中准备规则库，未发布配置')
  with stage('config.core_validation'):
