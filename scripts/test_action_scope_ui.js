@@ -34,7 +34,7 @@ const context = vm.createContext({ ui, URL,
 });
 vm.runInContext(source + '\nObject.assign(globalThis, {actionsCard, mobileExportCard, gistRawBase});', context);
 const overview = fs.readFileSync('gui/js/pages/overview.js', 'utf8');
-assert.match(overview, /rootNode\.append\(mobileExportCard\(ctx\)\);\s*return rootNode;/);
+assert.match(overview, /ui\.disclosure\(\{title:'多设备同步与导出', key:'setup-mobile'\}, mobileExportCard\(ctx\)\)\);\s*return rootNode;/);
 assert.match(overview, /refreshMobileExportCard\(ctx\);/);
 assert.doesNotMatch(source, /root\.append\(mobileExportCard\(ctx\)\)/);
 const navigations = [];

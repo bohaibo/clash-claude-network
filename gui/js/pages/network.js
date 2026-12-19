@@ -19,12 +19,11 @@ export function render(ctx) {
   root.className = 'stack';
   root.append(ui.pageHeader({
     title: '网络环境',
-    actions: [ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually })],
   }));
   root.append(healthCard(ctx));
   root.append(verificationCard(ctx));
   root.append(diagnosticsCard(ctx));
-  root.append(actionsCard(ctx));
+  root.append(ui.disclosure({title:'维护与恢复', key:'network-maintenance'}, actionsCard(ctx)));
   return root;
 }
 
@@ -67,6 +66,7 @@ function healthCard(ctx) {
   const download = ui.button('导出脱敏诊断包', {variant:'secondary', icon:'download',
     disabled:exportingDiagnostics, onClick:()=>downloadDiagnostics(ctx, download)});
   download.id = 'export-diagnostics';
+  download.title = '只下载软件版本、检查状态和处理建议，不含节点、地址、凭据和原始日志。';
   function actionButton(action) {
     if (!actionLabels[action]) return null;
     const guarded = action === 'audit' || action === 'supplement';
@@ -89,20 +89,11 @@ function healthCard(ctx) {
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key).push(item);
   }
-  const metrics = [
-    ['待恢复', ['blocked']], ['异常', ['bad']], ['需关注', ['warn']], ['待核实', ['unknown']],
-  ];
   return ui.card({title:'网络健康总览', actions:download, class:'health-card',
     subtitle:'根据本机状态和历史记录自动诊断。刷新不会联网验收，也不会自动修复。'},
-    ui.el('p', {class:'muted small',text:'诊断包只含软件版本、检查状态和处理建议，不含节点、地址、凭据、配置或原始日志。仅下载到本机。'}),
     !rows.length ? ui.note('尚未取得诊断结果，请刷新状态。', 'warn') : [
-      ui.el('div', {class:'health-metrics'}, metrics.map(([label,statuses]) => {
-        const count = rows.filter(item => statuses.includes(item.status)).length;
-        return ui.el('div', {class:'health-metric ' + (count ? tone[statuses[0]] : '')},
-          ui.el('span', {text:label}), ui.el('strong', {text:String(count)}));
-      })),
       ui.el('div', {class:'health-caption'},
-        ui.el('strong', {text:'异常诊断与建议'}),
+        ui.el('strong', {text:problems.length ? problems.length + ' 项需要查看' : '本机检查'}),
         ui.el('span', {class:'muted small', text:'系统状态 · ' + ui.formatTime(ctx.state.collection?.preview?.read_at)})),
       !ctx.state.configured ? ui.note('尚未确认项目配置，部分本机检查暂不可用。', 'info') : null,
       problems.length ? Array.from(grouped.values(), group =>
@@ -443,7 +434,7 @@ export function mobileExportCard(ctx) {
   const quickCopyButtons = [
     windowsLink ? ui.button('复制 Windows 导入链接', {
       variant: 'secondary', size: 'small',
-      title: '复制到另一台电脑本软件的「一键配置 → 从 Secret Gist 导入配置」粘贴使用',
+      title: '复制到另一台电脑本软件的「一键配置 → 粘贴 Secret Gist 链接导入」粘贴使用',
       onClick: () => copyGistText(windowsLink, '已复制 Windows 导入链接，可在另一台电脑粘贴导入'),
     }) : null,
     links.android ? ui.button('复制 Android 订阅链接', {
@@ -456,8 +447,8 @@ export function mobileExportCard(ctx) {
     }) : null,
   ].filter(Boolean);
   const card = ui.card({
-    title: '多设备同步与导出',
-    subtitle: '同一个 Secret Gist 可同时供另一台 Windows 电脑、安卓和 iPhone 使用；也可直接下载到本地传给手机。',
+    title: '分享给其他设备',
+    subtitle: '多台设备共用链接可创建 Secret Gist。只传给手机可直接下载文件。',
   },
     quickUpload,
     quickUpload ? ui.disclosure({title:'更换密码或手动更新', key:'manual-private-upload'}, privateControls, create)
@@ -473,7 +464,7 @@ export function mobileExportCard(ctx) {
       ui.el('div', {class: 'mobile-export-buttons'}, ...quickCopyButtons),
       ui.el('p', {class: 'muted small', text: boundUrl
         ? '已绑定 Secret Gist：换节点后点一次「更新 Secret Gist」，其他电脑与手机沿用原链接。'
-        : '点上方按钮一键复制对应设备链接；其他 Windows 电脑在「从 Secret Gist 导入配置」粘贴即可。'})) : null,
+        : '点上方按钮一键复制对应设备链接；其他 Windows 电脑在「粘贴 Secret Gist 链接导入」粘贴即可。'})) : null,
     localResult,
     ui.disclosure({title: '进阶设置（已有 Gist、自动同步、详情和清理）', key: 'mobile-advanced'},
       ui.el('div', {class: 'mobile-export-option'},
@@ -744,7 +735,7 @@ function actionsCard(ctx) {
   const unavailable = !state.configured;
   const collection = state.collection?.preview;
   const recommendation = state.preview?.current?.health?.recommendation;
-  return ui.card({ title: '维护与恢复', help: '按改动范围选择对应操作，执行前会弹窗确认。' },
+  return ui.card({},
     recommendation ? ui.note(collection?.stale || collection?.refreshing
       ? '本地状态正在刷新或已过期，请先刷新状态。'
       : recommendation.reason, 'info') : null,

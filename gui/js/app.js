@@ -110,7 +110,6 @@ function bootShell() {
   refreshBtn.id = 'topbar-refresh';
   const topbar = h('header', { class: 'topbar' },
     h('div', { class: 'topbar-title' },
-      h('span', { class: 'topbar-eyebrow', text: 'CLAUDE NETWORK' }),
       h('h2', { id: 'page-title', text: '一键配置' })),
     h('div', { class: 'topbar-actions' },
       h('div', { class: 'chips', id: 'top-chips' }),
@@ -173,7 +172,7 @@ function updateChrome() {
         : ui.badge('未配置', 'warn'),
       data.update?.mode === 'scheduled'
         ? ui.badge((Number(data.update.days || 1) === 1 ? '定时更新分流规则 ' : '定时更新分流规则 · 每 ' + (data.update.days || 1) + ' 天 ') + (data.update.time || '13:00'), 'neutral')
-        : ui.badge('手动更新分流规则', 'neutral'),
+        : null,
       data.direct_bypass?.error || data.direct_bypass?.cleanup_pending
         ? ui.button(data.direct_bypass.error ? '临时直连状态未知' : '临时直连待清理',
           { variant: 'secondary', onClick: () => navigate('bypass') })
@@ -327,7 +326,6 @@ function renderPage() {
   if (!app.data && page.id !== 'help') {
     content.setAttribute('aria-busy', 'true');
     content.replaceChildren(h('div', { class: 'stack startup-loading' },
-      ui.pageHeader({ eyebrow: 'LOCAL SETUP', title: page.title, description: '正在准备本机配置，请稍候。' }),
       ui.card({},
         h('div', { class: 'startup-loading-status', role: 'status', 'aria-live': 'polite' },
           h('span', { class: 'spinner large', 'aria-hidden': 'true' }),

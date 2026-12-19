@@ -327,7 +327,7 @@ function renderChangePreview(preview) {
           el('td', { text: row.current }),
           el('td', { text: row.desired })))));
     }
-    panel.append(el('details', { open: status === '预计变更', 'data-change': status },
+    panel.append(el('details', { 'data-change': status },
       el('summary', { text: status + ' · ' + items.length + ' 项' }), table));
   }
   return panel;

@@ -33,7 +33,8 @@ export function render(ctx) {
   root.className = 'stack';
   root.append(ui.pageHeader({
     title: '规则更新',
-    actions: [ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually })],
+    actions:[ui.button('立即更新', {variant:'ink', icon:'download',
+      disabled:!state.configured || operationsBlocked(ctx), onClick:()=>updateNow(ctx)})],
   }));
   if (state.operation?.pending_rule_update) {
     root.append(ui.card({title: '上次规则更新待恢复'},
@@ -41,9 +42,10 @@ export function render(ctx) {
       ui.button('恢复上次更新', {variant: 'secondary', disabled: ctx.busy || Boolean(state.operation?.pending_tun?.length), onClick: () => recoverRules(ctx)})));
   }
   root.append(modeCard(ctx, update));
+  if (!state.configured) root.append(ui.note('完成「一键配置」后就可以更新规则。','info'));
+  if (update.last?.time) root.append(lastResultCard(ctx, update));
+  if (update.mode === 'scheduled' || update.task?.installed || update.task?.error) root.append(statusCard(ctx, update));
   root.append(gistSyncSettings(ctx, update));
-  root.append(statusCard(ctx, update));
-  root.append(lastResultCard(ctx, update));
   return root;
 }
 
@@ -77,9 +79,9 @@ function gistSyncSettings(ctx, update) {
       }
     },
   });
-  return ui.card({title: '多设备 Secret Gist 同步'},
+  return ui.disclosure({title:'多设备 Secret Gist 同步', key:'update-sync', open:update.mobile_gist_auto_sync === null},
     ui.el('label', {class: 'check-row'}, toggle, ui.el('span', {text: '规则更新后自动同步到已授权的 Secret Gist（手机与另一台电脑共用）'})),
-    ui.el('p', {class: 'muted small', text: '此处为总开关。各配置需在「一键配置 → 多设备同步与导出 → 进阶设置」单独开启自动同步；定时规则更新只刷新分流名单，不会自动从远端 Gist 拉取更换本机节点。'}),
+    ui.el('p', {class: 'muted small', text: '还需在「一键配置 → 多设备同步与导出」为对应配置开启同步。不会从 Gist 拉取节点。'}),
     update.mobile_gist_auto_sync === null ? ui.note('自动同步设置无法读取，保存开关后可恢复。', 'warn') : null);
 }
 
@@ -88,7 +90,8 @@ function modeCard(ctx, update) {
   const option = (value, title, description, iconName) => ui.el('button', {
     class: 'mode-card' + (draft.mode === value ? ' selected' : ''),
     type: 'button',
-    onclick: () => { draft.mode = value; draft.dirty = true; revision++; rerenderMode(ctx); },
+    'aria-pressed': String(draft.mode === value),
+    onclick: () => { if (value === draft.mode) return; draft.mode = value; draft.dirty = true; revision++; rerenderMode(ctx); },
   },
   ui.el('span', { class: 'mode-icon' }, icon(iconName, 20)),
   ui.el('div', {}, ui.el('strong', { text: title }), ui.el('p', { text: description })),
@@ -130,11 +133,12 @@ function modeCard(ctx, update) {
     ui.el('div', { class: 'mode-grid' },
       option('manual', '手动更新', '需要时手动点击更新，不注册后台任务', 'clock'),
       option('scheduled', '定时更新', '登录期间按设定间隔自动检查并更新', 'refresh')),
-    ui.el('div', { class: 'muted small heading-with-help' }, '更新范围', ui.helpTip('只更新国内和局域网分流名单，不改内核和节点。定时任务在当前用户登录期间运行。', '规则更新说明')),
     ui.el('div', { class: 'time-row' },
-      ui.el('label', { class: 'field time-field' }, ui.el('span', { class: 'field-label', text: '更新时间' }), timeInput),
-      ui.field('更新间隔', frequency),
-      ui.el('label', { class: 'field days-field' }, ui.el('span', { class: 'field-label', text: '间隔天数' }), daysInput),
+      draft.mode === 'scheduled' ? [
+        ui.field('更新间隔', frequency),
+        custom ? ui.el('label', { class: 'field days-field' }, ui.el('span', { class: 'field-label', text: '间隔天数' }), daysInput) : null,
+        ui.el('label', { class: 'field time-field' }, ui.el('span', { class: 'field-label', text: '更新时间' }), timeInput),
+      ] : null,
       save,
       unsaved),
     draft.mode === 'scheduled' && configured && update.task?.installed === false
@@ -163,23 +167,13 @@ function rerenderMode(ctx) {
 
 function statusCard(ctx, update) {
   const task = update.task || {};
-  const configured = ctx.state.configured;
   const taskBadge = task.installed === true ? ui.badge('已注册', 'ok') : task.installed === false ? ui.badge('未注册', 'neutral') : ui.badge('无法读取', 'warn');
-  return ui.card({
-    title: '计划任务',
-    help: '在当前用户登录期间自动运行；恢复快照会移除该任务。',
-    actions: taskBadge,
-  },
-  ui.kv([
-    ['任务状态', task.state || (task.installed ? '已安装' : '未安装')],
-    ['更新时间', task.time || (task.installed ? '未知' : '—')],
-    ['更新间隔', task.days ? (Number(task.days) === 1 ? '每天' : '每 ' + task.days + ' 天') : '—'],
-    ['下次运行', task.next_run ? ui.formatTime(task.next_run) : '—'],
-    ...(!configured ? [['配置状态', '尚未配置，更新暂不可用']] : []),
-  ]),
-  task.error ? ui.note(task.error, 'warn') : null,
-  ui.el('div', { class: 'form-foot' },
-    ui.button('立即更新', { variant: 'secondary', icon: 'download', disabled: !configured || operationsBlocked(ctx), onClick: () => updateNow(ctx) })));
+  return ui.card({title:'当前计划任务', actions:taskBadge},
+    task.next_run ? ui.el('p',{text:'下次更新 · ' + ui.formatTime(task.next_run)}) : null,
+    task.error ? ui.note(task.error,'warn') : null,
+    ui.el('details',{class:'compact-details'},ui.el('summary',{text:'查看任务详情'}),
+      ui.kv([['任务状态', task.state || '—'], ['更新时间', task.time || '—'],
+        ['更新间隔', task.days ? '每 ' + task.days + ' 天' : '—']])));
 }
 
 function lastResultCard(ctx, update) {

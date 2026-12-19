@@ -8,17 +8,24 @@ export function render(ctx) {
   root.append(ui.pageHeader({
     title: '使用说明',
   }));
-  root.append(ui.disclosure({ title: '第一次使用', open: true },
+  root.append(ui.disclosure({ title: '第一次使用', open: !ctx.state?.configured },
     ui.el('ol', { class: 'steps' },
-      ui.el('li', {}, ui.el('strong', { text: '准备软件' }), '仅支持 Windows 11。请先安装并启动 Clash Verge Rev（含后台服务）。使用订阅节点时需先导入订阅；如使用「从 Secret Gist 导入配置」或「单一静态 IP」，无需预先导入订阅。'),
-      ui.el('li', {}, ui.el('strong', { text: '打开工具' }), '双击根目录「一键网络.cmd」。首次运行会自动把 Python、Node.js 等下载到项目 .runtime 目录，不影响系统环境（命令行模式可用 一键网络.cmd --menu）。'),
-      ui.el('li', {}, ui.el('strong', { text: '选择方式与节点' }), '在「一键配置」选择配置方式（已有另一台电脑上传的 Secret Gist 时，直接选「从 Secret Gist 导入配置」粘贴链接最省事）。工具不会自动猜节点或替换节点。'),
-      ui.el('li', {}, ui.el('strong', { text: '确认并验收' }), '查看影响说明并授权管理员权限。首次配置会自动备份本机原始状态；写入完成后自动做网络验收，期间会短暂断网。'),
+      ui.el('li', {}, ui.el('strong', { text: '准备订阅' }), '在 Windows 11 上启动 Clash Verge Rev 和后台服务，导入订阅。使用 Secret Gist 或单一静态 IP 可以跳过导入订阅。'),
+      ui.el('li', {}, ui.el('strong', { text: '选择节点' }), '打开「一键配置」，选一个海外节点，核对出口地区。其他方式可在「配置方式」里选择。'),
+      ui.el('li', {}, ui.el('strong', { text: '确认改动' }), '点「下一步 · 查看改动」，保存工作后确认并允许管理员权限。首次配置会自动备份。'),
+      ui.el('li', {}, ui.el('strong', { text: '等待检查' }), '配置后会自动检查网络，期间会短暂断网。到「网络环境」查看结果。'),
   )));
+  root.append(ui.disclosure({title:'我该选哪种配置方式？',key:'setup-guide'},
+    ui.kv([
+      ['已有 Clash 订阅','选「使用订阅中的一个节点」。'],
+      ['有两个节点','选「串联两个节点」，先选中转节点，再选最终出口。'],
+      ['有静态 IP','能直接连接就选「直接使用静态 IP」。需要中转时，选「先连订阅节点，再连静态 IP」。地址栏可粘贴 IP:端口。'],
+      ['有另一台电脑的链接','选「粘贴 Secret Gist 链接导入」。需要导入私人分组时，再展开密码选项。'],
+    ])));
   root.append(ui.disclosure({ title: '多设备同步（另一台电脑 / 手机）' },
     ui.el('ul', { class: 'check-list' },
       ui.el('li', {}, '共用同一个 Secret Gist：在源电脑「一键配置 → 多设备同步与导出」点一次「创建 / 更新 Secret Gist」，即可直接一键复制 Windows 导入链接、Android 订阅链接或 iPhone 订阅链接。'),
-      ui.el('li', {}, '另一台 Windows 电脑选「从 Secret Gist 导入配置」，粘贴链接即可一键完成配置，无需导入原订阅或登录 GitHub CLI；工具会在本机完整重建 Windows 规则、TUN 与严格防火墙。'),
+      ui.el('li', {}, '另一台 Windows 电脑选「粘贴 Secret Gist 链接导入」，粘贴链接即可一键完成配置，无需导入原订阅或登录 GitHub CLI；工具会在本机完整重建 Windows 规则、TUN 与严格防火墙。'),
       ui.el('li', {}, '源电脑换节点并点「更新 Secret Gist」后，另一台电脑选中已保存配置点「从原 Secret Gist 重新拉取最新节点」即可更新，无需再复制粘贴链接。'))));
   root.append(ui.disclosure({ title: '规则更新方式' },
     ui.el('div', { class: 'two-col' },
@@ -61,7 +68,7 @@ export function render(ctx) {
       row('配置中途出错', '先到「快照与恢复」恢复关联快照，再重新配置。'),
       row('规则更新被跳过', '订阅或脚本关联已变化，重新配置一次即可恢复更新。'),
       row('新电脑无法读取 Secret Gist', '检查能否访问 gist.githubusercontent.com（工具会先直连，失败后尝试本机 Clash 端口）；请粘贴 Gist 页面地址或 android-clash-meta.yaml 的 Raw 地址（不要贴 iOS CONF 链接）。'),
-      row('源电脑换节点后怎么同步', '源电脑点「更新 Secret Gist」后，另一台电脑在「从 Secret Gist 导入配置」选中已保存配置，点「从原 Secret Gist 重新拉取最新节点」再重新配置即可。'),
+      row('源电脑换节点后怎么同步', '源电脑点「更新 Secret Gist」后，另一台电脑在「粘贴 Secret Gist 链接导入」选中已保存配置，点「从原 Secret Gist 重新拉取最新节点」再重新配置即可。'),
       row('界面连不上', '关闭窗口后重新双击「一键网络.cmd」；命令行备用：一键网络.cmd --menu。'))));
   root.append(ui.disclosure({ title: '更新校验' },
     ui.el('ul', { class: 'check-list' },

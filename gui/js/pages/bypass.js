@@ -215,7 +215,7 @@ function summaryCard(ctx) {
   const ruleCount = state.active_rule_count || 0;
   return ui.card({
     title: '当前放行状态',
-    subtitle: '开关显示本机保存的设置，实际生效情况取决于当前订阅和内核。完全不改动 Windows 严格防火墙，无需管理员权限或重启 Clash Verge。',
+    subtitle: '显示本机保存的开关。实际生效情况取决于当前订阅和内核。',
     actions: [
       activeCount > 0
         ? ui.badge('已开启 ' + activeCount + ' 组 · ' + ruleCount + ' 条规则', 'warn')
@@ -232,8 +232,8 @@ function summaryCard(ctx) {
     ? ui.note('当前未运行本项目网络配置。你仍可预先管理分组，完成「一键配置」后已开启的分组会自动生效。', 'info')
     : null,
   activeCount > 0
-    ? ui.note('已开启的分组：' + (state.active_names || []).join('、') + '。保护规则和 IPv6 阻断始终优先。手机配置不含这些分组。可在「多设备同步与导出」单独加密同步到其他 Windows 电脑。', 'warn')
-    : ui.el('p', { class: 'muted small', text: '本机清单没有开启的分组。' }),
+    ? ui.note('已开启的分组：' + (state.active_names || []).join('、') + '。保护规则和 IPv6 阻断优先。', 'warn')
+    : null,
   saving ? ui.el('p', { class: 'muted small', role: 'status', text: '正在校验并热重载 Clash 配置…' }) : null,
   errorMessage ? ui.note(errorMessage, 'bad') : null,
   notice ? ui.note(notice, noticeTone) : null);
@@ -275,16 +275,10 @@ function groupsCard(ctx) {
   const groups = bypassState(ctx).groups || [];
   return ui.card({
     title: '直连分组列表',
-    subtitle: '在本机自定义 IP、域名与程序进程；可同时开启多组。',
-    actions: ui.button('新建自定义分组', {
-      variant: 'secondary', size: 'small', icon: 'plus',
-      disabled: operationsBlocked(ctx),
-      onClick: () => openCreateEditor(ctx),
-    }),
   },
   groups.length
     ? ui.el('div', { class: 'bypass-list' }, groups.map((group) => groupCard(ctx, group)))
-    : ui.empty('还没有直连分组', '点击右上角「新建自定义分组」添加需要临时放行的 IP、域名或程序。'));
+    : ui.empty('还没有直连分组', '点击「新建分组」添加需要临时放行的 IP、域名或程序。'));
 }
 
 function editorCard(ctx) {
@@ -396,10 +390,9 @@ export function render(ctx) {
   root.className = 'stack';
   root.append(ui.pageHeader({
     title: '临时直连',
-    description: '按需勾选隧道、远程控制软件或自定义 IP/域名直连；开启后保持至手动关闭。',
+    description: '开启后，分组内的连接将绕过代理，直到手动关闭。',
     actions: [
       ui.button('新建分组', { variant: 'ink', icon: 'plus', disabled: operationsBlocked(ctx), onClick: () => openCreateEditor(ctx) }),
-      ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually }),
     ],
   }));
   root.append(summaryCard(ctx));

@@ -40,7 +40,8 @@ const source = fs.readFileSync('gui/js/pages/overview.js', 'utf8')
   .replace(/^import .*;\r?\n/gm, '').replace(/export /g, '');
 vm.runInContext(source + `
   impactHost = { replaceChildren(...nodes) { globalThis.output = nodes; } };
-  form.mode = 'single';
+  Object.assign(form, {mode:'single', subscription:'fixture', node:'Demo', region:'SG'});
+  nodesState.data = {subscriptions:[{uid:'fixture', nodes:['Demo']}]};
   globalThis.renderPreview = renderImpact;
 `, preview);
 preview.renderPreview({ state: { preview: { read_at: new Date().toISOString(), current: { webrtc: { browsers: [

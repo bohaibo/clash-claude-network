@@ -8,8 +8,7 @@ export function render(ctx) {
   root.append(ui.pageHeader({
     title: '日志与验证',
     actions: [
-      ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually }),
-      ui.button('打开 .local', { variant: 'ghost', icon: 'folder', onClick: () => reveal(ctx) }),
+      ui.button('打开记录文件夹', { variant: 'ghost', icon: 'folder', onClick: () => reveal(ctx) }),
     ],
   }));
   const tun = state.operation?.pending_tun || [];
@@ -21,9 +20,8 @@ export function render(ctx) {
         row.status === 'failed' && row.retryable === false && !row.kind ? ui.el('span', {class: 'muted small', text: '该记录缺少原活动配置，无法安全重试。'}) : null,
         (row.retryable ?? row.status === 'failed') ? ui.button('重试本次恢复', {variant: 'ink', disabled: ctx.busy,
           onClick: () => retryDrill(ctx, row.id)}) : null)))));
-  root.append(maintenanceCard(ctx));
   root.append(lastRunCard(ctx));
-  root.append(verificationCard(ctx));
+  if (state.verification?.available || state.last_run?.action) root.append(verificationCard(ctx));
   const inline = document.createElement('div');
   inline.id = 'log-inline';
   inline.dataset.preserveKey = 'open-log';
@@ -31,6 +29,7 @@ export function render(ctx) {
   inline.tabIndex = -1;
   root.append(logListCard(ctx, inline));
   if (state.reconfigure_runs?.length) root.append(reconfigureCard(ctx));
+  root.append(ui.disclosure({title:'存储清理与性能记录',key:'logs-storage'}, maintenanceCard(ctx)));
   return root;
 }
 
@@ -228,7 +227,7 @@ function logListCard(ctx, inline) {
       if (matchedRoutine.length) {
         const routineList = ui.el('div', { class: 'log-list' }, ...matchedRoutine.map(file => makeRow(file, active, false)));
         const disclosure = ui.disclosure({
-          title: '常规运行日志（' + matchedRoutine.length + ' 项，无报错默认折叠）',
+          title: '常规运行日志（' + matchedRoutine.length + ' 项）',
           key: 'logs-routine',
           open: Boolean(needle && !matchedErrors.length),
         }, routineList);

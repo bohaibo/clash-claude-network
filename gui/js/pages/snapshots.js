@@ -23,7 +23,7 @@ export function render(ctx) {
   const pending = settingsRecoveryCard(ctx);
   if (pending) root.append(pending);
   root.append(baselineCard(ctx));
-  root.append(listCard(ctx, snapshots));
+  if (snapshots.length || state.baseline) root.append(listCard(ctx, snapshots));
   return root;
 }
 
@@ -46,15 +46,14 @@ function baselineCard(ctx) {
   const state = ctx.state;
   const verified = state.baseline && state.plan?.snapshot === state.baseline;
   return ui.card({
-    title: '固定首次恢复点',
+    title: '首次配置前的备份',
     help: '首次配置前自动保存的原始系统状态，不会被覆盖。',
     actions: state.baseline ? ui.badge(verified ? '与配置关联' : '已固定', verified ? 'ok' : 'neutral')
       : ui.badge(state.configured ? '缺失' : '尚未创建', state.configured ? 'bad' : 'neutral'),
   },
-  ui.kv([
-    ['恢复点', state.baseline || '—'],
-    ['配置关联', state.plan?.snapshot || '—'],
-  ]),
+  state.baseline ? ui.el('details',{class:'compact-details'},
+    ui.el('summary',{text:'查看恢复点编号'}),
+    ui.kv([['首次备份',state.baseline],['当前配置关联',state.plan?.snapshot || '—']])) : null,
   !state.baseline ? ui.note(state.configured
     ? '未找到首次恢复点，请检查 .local/snapshots 目录。'
     : '尚未创建首次恢复点；完成第一次「一键配置」时会自动保存本机原始状态。',
@@ -79,7 +78,7 @@ function listCard(ctx, snapshots) {
     const summary = ui.el('div', { class: 'snapshot-selection' },
       ui.el('div', {}, ui.el('span', { class: 'muted small', text: '已选恢复点' }),
         ui.el('strong', { text: chosen ? ui.formatTime(chosen.time) || chosen.name : '选择恢复点' }),
-        ui.el('p', { text: chosen ? chosen.name : '点击下方卡片选择' })),
+        ui.el('p', { text: chosen ? (chosen.baseline ? '恢复到首次配置前' : chosen.name) : '点击下方卡片选择' })),
       ui.badge(chosen?.sealed ? '系统记录已封存' : '系统记录不完整', chosen?.sealed ? 'ok' : 'warn'));
     const grid = ui.el('div', { class: 'snapshot-grid', role: 'group', 'aria-label': '快照选择' }, ...snapshots.map((row) => {
       const active = row.name === selected;
@@ -103,7 +102,7 @@ function listCard(ctx, snapshots) {
         ui.pill(row.baseline ? '首次恢复点' : row.kind === 'manual' ? '手动快照' : '自动快照', 'neutral'),
         row.associated ? ui.pill('配置关联', 'ok') : null,
         !row.sealed ? ui.pill('记录不完整', 'bad') : null),
-      ui.el('span', { class: 'snapshot-description', text: row.sealed ? '系统记录已封存 · 可选择恢复' : '缺少已封存系统记录 · 暂不可恢复' }),
+      !row.sealed ? ui.el('span', {class:'snapshot-description',text:'暂不可恢复'}) : null,
       ui.el('span', { class: 'snapshot-description', text: row.files ? row.files + ' 项文件校验记录' : '暂无文件校验记录' }));
       const deleteButton = ui.button('删除', { variant: 'snapshot-delete', disabled: operationsBlocked(ctx) || deleting || !!row.delete_reason,
         title: row.delete_reason || '永久删除这份快照', onClick: () => deleteSnapshot(ctx, row, deleteButton) });

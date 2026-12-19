@@ -9,7 +9,7 @@ const saved={name:'Saved chain',front_subscription:'front',front_node:'Entry HK'
 p.setData({subscriptions:[{uid:'front',nodes:['Entry HK'],front_groups:['Automatic']},{uid:'exit',nodes:['Exit SG']},
  {uid:'saved',nodes:['Saved chain'],chain:saved}],chain_defaults:saved,
  regions:{exit:{'Exit SG':{code:'SG'}},front:{'Entry HK':{code:'HK'}}}});
-Object.assign(p.form,{mode:'chain',node:'Exit SG',subscription:'exit',frontNode:'Entry HK',frontSubscription:'front',chainName:'My chain',acknowledged:true});
+Object.assign(p.form,{mode:'chain',node:'Exit SG',subscription:'exit',frontNode:'Entry HK',frontSubscription:'front',chainName:'My chain'});
 const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:async v=>{confirmations.push(v);return true;},startJob:v=>jobs.push(v)};
 (async()=>{
  p.applyRegionHint(ctx,p.form.node);assert.equal(p.form.region,'SG');assert(p.chainReady());
@@ -17,7 +17,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert.equal(jobs[0].chain.name,'My chain');assert.equal(jobs[0].chain.front_node,'Entry HK');
  assert(confirmations[0].subtitle.includes('Entry HK → Exit SG'));
  assert.equal(confirmations[0].preview.rows.find(r=>r.label==='国外连接节点').desired,'My chain');
- Object.assign(p.form,{frontNode:'Automatic',frontGroup:true,acknowledged:true});
+ Object.assign(p.form,{frontNode:'Automatic',frontGroup:true});
  assert(p.chainReady());
  await p.beginApply(ctx);
  assert.equal(jobs.pop().chain.front_group,true);
@@ -26,16 +26,16 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert(!p.chainReady());
  p.form.frontNode='Missing';await p.beginApply(ctx);assert.equal(jobs.length,1);
  p.form.mode='single';await p.beginApply(ctx);assert.equal(jobs.length,2);assert(!('chain' in jobs[1]));
- p.resetDrafts();Object.assign(p.form,{mode:'single',node:'Entry HK',subscription:'front',region:'HK',regionManual:true,acknowledged:true,search:'my filter'});
+ p.resetDrafts();Object.assign(p.form,{mode:'single',node:'Entry HK',subscription:'front',region:'HK',regionManual:true,search:'my filter'});
  p.switchMode(ctx,'chain');assert.equal(p.form.node,'Exit SG');assert.equal(p.form.region,'SG');assert.equal(p.form.chainName,'Saved chain');
- assert.equal(p.form.acknowledged,false);
+
  p.form.chainName='Another chain';p.form.region='US';p.form.regionManual=true;
  p.switchMode(ctx,'single');assert.equal(p.form.node,'Entry HK');assert.equal(p.form.subscription,'front');
- assert.equal(p.form.region,'HK');assert.equal(p.form.search,'my filter');assert.equal(p.form.acknowledged,false);
- p.form.acknowledged=true;await p.beginApply(ctx);assert(!('chain' in jobs.at(-1)));assert.equal(jobs.at(-1).node,'Entry HK');
+ assert.equal(p.form.region,'HK');assert.equal(p.form.search,'my filter');
+ await p.beginApply(ctx);assert(!('chain' in jobs.at(-1)));assert.equal(jobs.at(-1).node,'Entry HK');
  p.switchMode(ctx,'chain');assert.equal(p.form.chainName,'Another chain');assert.equal(p.form.region,'US');assert.equal(p.form.frontNode,'Entry HK');
- assert.equal(p.form.node,'Exit SG');assert.equal(p.form.acknowledged,false);
- ctx.state.capabilities.managed_chain=false;p.form.acknowledged=true;const count=jobs.length;
+ assert.equal(p.form.node,'Exit SG');
+ ctx.state.capabilities.managed_chain=false;const count=jobs.length;
  await p.beginApply(ctx);assert.equal(jobs.length,count);assert(warnings.some(w=>w.includes('重新打开')));
  p.testHost();Object.assign(p.form,{mode:'single',subscription:'',node:''});
  ctx.loadNodes=async()=>({subscriptions:[{uid:'exit',nodes:['Exit SG']},{uid:'saved',nodes:['Saved chain'],chain:saved}],plan_subscription:'saved',plan_node:'Saved chain',active_uid:'saved'});
@@ -61,7 +61,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  ctx.state.capabilities.static_exit=true;
  p.switchMode(ctx,'static');
  Object.assign(p.form,{frontSubscription:'front',frontNode:'Entry HK',chainName:'Manual static',region:'US',
-   staticProtocol:'socks5',staticIp:'93.184.215.1',staticPort:'1080',staticUser:'test',staticPassword:'',acknowledged:true});
+   staticProtocol:'socks5',staticIp:'93.184.215.1',staticPort:'1080',staticUser:'test',staticPassword:''});
  assert(!p.chainReady());
  p.form.staticPassword='test-secret';
  assert(p.chainReady());
@@ -70,7 +70,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert.equal(jobs.at(-1).subscription,'front');
  assert.equal(jobs.at(-1).chain.static_exit.port,1080);
  assert(!confirmations.at(-1).subtitle.includes('test-secret'));
- Object.assign(p.form,{chainName:staticExit.name,staticSaved:'static',acknowledged:true});
+ Object.assign(p.form,{chainName:staticExit.name,staticSaved:'static'});
  await p.beginApply(ctx);
  assert.equal(jobs.at(-1).node,staticExit.name);
  assert.equal(jobs.at(-1).subscription,'static');
@@ -79,7 +79,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  p.setData({subscriptions:[{uid:'direct',nodes:[singleStatic.name],chain:singleStatic}]});
  ctx.state.capabilities.static_direct=true;
  p.switchMode(ctx,'staticDirect');
- Object.assign(p.form,{chainName:'Manual direct',region:'SG',staticIp:'93.184.215.1',staticPort:'1080',acknowledged:true});
+ Object.assign(p.form,{chainName:'Manual direct',region:'SG',staticIp:'93.184.215.1',staticPort:'1080'});
  assert(p.chainReady());
  await p.beginApply(ctx);
  assert.equal(jobs.at(-1).node,'Manual direct');
@@ -87,7 +87,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert.equal(jobs.at(-1).chain.direct,true);
  assert(!('front_node' in jobs.at(-1).chain));
  assert(confirmations.at(-1).subtitle.includes('电脑 → 93.184.215.1 → 目标网站'));
- Object.assign(p.form,{chainName:singleStatic.name,staticSaved:'direct',acknowledged:true});
+ Object.assign(p.form,{chainName:singleStatic.name,staticSaved:'direct'});
  await p.beginApply(ctx);
  assert.equal(jobs.at(-1).subscription,'direct');
  assert(!('chain' in jobs.at(-1)));
@@ -143,7 +143,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  p.switchMode(ctx,'gistImport');
  assert.equal(p.form.gistToken,'a'.repeat(32));
  assert.equal(p.form.chainName,'Gist SG Node');
- p.form.acknowledged=true;
+
  await p.beginApply(ctx);
  const importJob=jobs.at(-1);
  assert.equal(importJob.node,'Gist SG Node');
@@ -151,7 +151,7 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert.equal(importJob.region,'SG');
  assert.deepEqual(JSON.parse(JSON.stringify(importJob.gist_import)),{token:'a'.repeat(32),name:'Gist SG Node'});
  assert(!JSON.stringify(importJob).includes('gist.github.com'));
- Object.assign(p.form,{gistSaved:'ManagedChain111111111111',gistToken:'',gistSummary:null,gistReplaceUid:'',chainName:'Saved Gist',region:'JP',acknowledged:true});
+ Object.assign(p.form,{gistSaved:'ManagedChain111111111111',gistToken:'',gistSummary:null,gistReplaceUid:'',chainName:'Saved Gist',region:'JP'});
  assert(p.gistImportReady());
  await p.beginApply(ctx);
  const reapplyJob=jobs.at(-1);
@@ -162,13 +162,13 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert.equal(previewCalls.at(-1).body.saved_uid,'ManagedChain111111111111');
  assert.equal(p.form.gistReplaceUid,'ManagedChain111111111111');
  assert.equal(p.form.chainName,'Saved Gist');
- p.form.acknowledged=true;
+
  await p.beginApply(ctx);
  const refetchJob=jobs.at(-1);
  assert.equal(refetchJob.subscription,'ManagedChain111111111111');
  assert.deepEqual(JSON.parse(JSON.stringify(refetchJob.gist_import)),{token:'a'.repeat(32),name:'Saved Gist',replace_uid:'ManagedChain111111111111'});
  const previousJobs=jobs.length;
- p.form.acknowledged=false;
+
  await p.fetchGistPreview(ctx,{savedUid:'ManagedChain111111111111',privateOptions:{use_saved_private:true},review:true});
  assert.equal(jobs.length,previousJobs+1);
  assert(!JSON.stringify(jobs.at(-1)).includes('private_password'));

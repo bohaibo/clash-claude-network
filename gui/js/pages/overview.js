@@ -34,6 +34,7 @@ const form = {
   frontNode: '',
   frontGroup: false,
   chainName: '',
+  nameEdited: false,
   staticProtocol: 'socks5',
   staticIp: '',
   staticPort: '',
@@ -54,14 +55,13 @@ const form = {
   search: '',
   frontSearch: '',
   exitSearch: '',
-  acknowledged: false,
   initialized: false,
   regionAuto: null,
   regionManual: false,
 };
 const modeDrafts = { single: null, chain: null, static: null, staticDirect: null, gistImport: null };
 const draftFields = ['node','subscription','region','regionAuto','regionManual','search',
-  'frontSubscription','frontNode','frontGroup','chainName','frontSearch','exitSearch',
+  'frontSubscription','frontNode','frontGroup','chainName','nameEdited','frontSearch','exitSearch',
   'staticProtocol','staticIp','staticPort','staticUser','staticPassword','staticSaved',
   'gistUrl','gistSaved','gistToken','gistSummary','gistError','gistReplaceUid','gistRegionSource'];
 const captureDraft = () => Object.fromEntries(draftFields.map(key => [key,form[key]]));
@@ -90,23 +90,18 @@ export function render(ctx) {
       modeDrafts[lastMode] = captureDraft();
       Object.assign(form,emptyDraft);
     }
+    if (!state.configured) form.mode = 'single';
     form.initialized = true;
   }
 
   rootNode = document.createElement('div');
   rootNode.className = 'stack setup-page';
-  rootNode.append(ui.pageHeader({
-    title: state.configured ? '网络配置' : '一键配置',
-    actions: [
-      ui.button('刷新状态', { variant: 'secondary', icon: 'refresh', onClick: ctx.refreshManually }),
-    ],
-  }));
-  rootNode.append(statusGrid(ctx), healthLink(ctx));
   impactHost = document.createElement('div');
-  rootNode.append(setupCard(ctx));
-  rootNode.append(impactHost);
-  renderImpact(ctx);
-  rootNode.append(mobileExportCard(ctx));
+  const status = ui.disclosure({title:'配置、规则与验收记录', key:'setup-status', class:'setup-status'}, statusGrid(ctx));
+  const health = healthLink(ctx);
+  status.hidden = health.hidden = !state.configured && !ui.recoveryLabel(state.operation);
+  rootNode.append(setupCard(ctx), impactHost, health, status,
+    ui.disclosure({title:'多设备同步与导出', key:'setup-mobile'}, mobileExportCard(ctx)));
   return rootNode;
 }
 
@@ -114,10 +109,8 @@ export function refreshStatus(ctx) {
   if (!rootNode?.isConnected) return;
   const state = ctx.state;
   const configured = Boolean(state.configured);
-  const pageTitle = rootNode.querySelector('.page-head h1');
-  if (pageTitle) pageTitle.textContent = configured ? '网络配置' : '一键配置';
   const setupTitle = rootNode.querySelector('#setup-card-title');
-  if (setupTitle) setupTitle.textContent = configured ? '更换配置或重新配置' : '连接配置';
+  if (setupTitle) setupTitle.textContent = configured ? '当前配置' : '设置网络';
   const bandHost = rootNode.querySelector('#current-band-host');
   if (bandHost) {
     const band = buildCurrentBand(state);
@@ -129,7 +122,11 @@ export function refreshStatus(ctx) {
     actionsHost.replaceChildren(...(reapplyBtn ? [reapplyBtn] : []));
   }
   rootNode.querySelector('.tiles')?.replaceWith(statusGrid(ctx));
-  rootNode.querySelector('.health-link')?.replaceWith(healthLink(ctx));
+  const health = healthLink(ctx);
+  const status = rootNode.querySelector('.setup-status');
+  health.hidden = !configured && !ui.recoveryLabel(state.operation);
+  if (status) status.hidden = health.hidden;
+  rootNode.querySelector('.health-link')?.replaceWith(health);
   renderImpact(ctx);
   updateStartButton(ctx);
   refreshMobileExportCard(ctx);
@@ -229,24 +226,23 @@ function setupCard(ctx) {
   const bandHost = ui.el('div', { id: 'current-band-host', class: 'current-band-host' }, buildCurrentBand(state));
 
   const modes = ui.field('配置方式', ui.select([
-    {value:'',label:'请选择配置方式'},
-    {value:'single',label:'单一节点配置'},
-    {value:'chain',label:'链式代理配置'},
-    {value:'static',label:'静态 IP 出口链式代理'},
-    {value:'staticDirect',label:'单一静态 IP 配置'},
-    {value:'gistImport',label:'从 Secret Gist 导入配置'},
-  ], form.mode, value => switchMode(ctx,value), {id:'configuration-mode'}),
-  '五种方式可同时保留，在 Clash Verge「订阅」页切换使用。已有另一台电脑的 Secret Gist 时，直接选「从 Secret Gist 导入配置」最快。');
+    ...(configured ? [{value:'',label:'更换节点或配置方式…'}] : []),
+    {value:'single',label:'使用订阅中的一个节点'},
+    {value:'chain',label:'串联两个节点（链式代理）'},
+    {value:'static',label:'先连订阅节点，再连静态 IP'},
+    {value:'staticDirect',label:'直接使用静态 IP'},
+    {value:'gistImport',label:'粘贴 Secret Gist 链接导入'},
+  ], form.mode, value => switchMode(ctx,value), {id:'configuration-mode'}));
   const card = ui.card({
-    title: configured ? '更换配置或重新配置' : '连接配置',
+    title: configured ? '当前配置' : '设置网络',
     help: '每份配置固定一个海外出口。配置会请求管理员权限。',
     actions: actionsHost,
   }, bandHost, modes, choicesHost);
   const titleSpan = card.querySelector?.('.heading-with-help span');
   if (titleSpan) titleSpan.id = 'setup-card-title';
 
-  renderChoices(ctx);
-  if (form.mode) loadChoices(ctx);
+  if (form.mode && !nodesState.loading) loadChoices(ctx);
+  else renderChoices(ctx);
   return card;
 }
 
@@ -342,6 +338,8 @@ function renderImpact(ctx) {
   if (!form.mode) return;
   const selected = form.mode === 'single' ? Boolean(form.node && (currentSubscription(ctx)?.nodes || []).includes(form.node))
     : form.mode === 'gistImport' ? gistImportReady() : chainReady();
+  impactHost.hidden = !selected || nodesState.loading || Boolean(nodesState.error);
+  if (impactHost.hidden) return;
   const node = form.mode === 'single' ? form.node : form.mode === 'gistImport' && !form.gistToken
     ? savedGistProfile()?.chain?.name : form.chainName.trim();
   const { groups, summary, readTime } = changePreview(ctx.state, form.region, selected ? node : '');
@@ -386,19 +384,14 @@ async function loadChoices(ctx) {
     nodesState.error = '';
     const previousSubscription=form.subscription;
     const rows = (data.subscriptions || []).filter(row => !row.chain);
-    for (const draft of Object.values(modeDrafts)) {
-      if (draft) reconcileSubscriptions(draft, rows);
+    for (const [mode, draft] of Object.entries(modeDrafts)) {
+      if (draft) reconcileSubscriptions(draft, rows, mode);
     }
     nodesState.selectionNotice = reconcileSubscriptions(form, rows) ? '原订阅已不可用，请重新选择订阅和节点。' : '';
-    const hasNode = (uid, node) => rows.some(row => row.uid === uid && row.nodes.includes(node));
-    if ((form.node && !hasNode(form.subscription, form.node)) ||
-        (form.mode !== 'single' && form.frontNode && !hasFrontChoice(rows))) {
-      form.acknowledged = false;
-    }
     if (form.mode==='single') {
       const planned=rows.find(row=>row.uid===data.plan_subscription);
       if (!form.subscription) form.subscription=planned?.uid || rows.find(row=>row.uid===data.active_uid)?.uid || rows[0]?.uid || '';
-      if (!previousSubscription && !form.node && planned && planned.uid===form.subscription && planned.nodes.includes(data.plan_node)) {
+      if (ctx.state.configured && !previousSubscription && !form.node && planned && planned.uid===form.subscription && planned.nodes.includes(data.plan_node)) {
         form.node=data.plan_node;
         if (data.plan_region) { form.region=data.plan_region;form.regionManual=true; }
       }
@@ -412,17 +405,18 @@ async function loadChoices(ctx) {
   }
 }
 
-function reconcileSubscriptions(draft, rows) {
+function reconcileSubscriptions(draft, rows, mode = form.mode) {
+  if (mode === 'gistImport' || mode === 'staticDirect') return false;
   let changed = false;
   for (const [subscription, node] of [['subscription','node'], ['frontSubscription','frontNode']]) {
     if (draft[subscription] && !rows.some(row => row.uid === draft[subscription])) {
       draft[subscription]='';
       draft[node]='';
-      draft.acknowledged=false;
+      if (node === 'node') draft.regionManual = false;
       changed=true;
     }
   }
-  if (!draft.subscription) {
+  if (mode !== 'static' && !draft.subscription) {
     draft.node='';
     draft.regionAuto=null;
     if (!draft.regionManual) draft.region='';
@@ -446,9 +440,12 @@ function currentSubscription(ctx) {
 function loadChainSelection(ctx, saved, uid) {
   form.subscription=saved.exit_subscription || '';form.node=saved.exit_node || '';
   form.frontSubscription=saved.front_subscription || '';form.frontNode=saved.front_node || '';form.chainName=saved.name;
+  form.nameEdited = false;
+  form.frontSearch = '';
+  form.exitSearch = '';
   form.frontGroup=saved.front_group === true;
   form.staticSaved=saved.static_exit ? uid : '';
-  form.regionManual=false;form.regionAuto=null;form.acknowledged=false;
+  form.regionManual=false;form.regionAuto=null;
   if (saved.static_exit) {
     form.region = uid === nodesState.data?.plan_subscription ? nodesState.data?.plan_region || '' : '';
   } else applyRegionHint(ctx,form.node);
@@ -464,7 +461,7 @@ function loadGistSelection(ctx, saved, uid, region = '') {
   form.gistRegionSource = '';
   form.regionAuto = null;
   form.regionManual = false;
-  form.acknowledged = false;
+
   if (region) {
     form.region = region;
     form.regionManual = true;
@@ -483,7 +480,7 @@ function switchMode(ctx, value) {
   if (form.mode) modeDrafts[form.mode]=captureDraft();
   form.mode=value;
   cancelGistPreview();
-  form.acknowledged=false;
+
   nodesState.selectionNotice='';
   Object.assign(form,modeDrafts[value] || emptyDraft);
   if (!modeDrafts[value] && value === 'chain' && nodesState.data?.chain_defaults) {
@@ -493,6 +490,19 @@ function switchMode(ctx, value) {
   else renderChoices(ctx);
 }
 
+function step(number, title) {
+  return ui.el('h3', {class:'setup-step'}, ui.el('span', {text:String(number)}), title);
+}
+
+function reviewFooter(ctx, ready) {
+  const start = ui.button(stateText(ctx), {variant:'ink', icon:'play',
+    disabled:!form.region || !ready || operationsBlocked(ctx), onClick:()=>beginApply(ctx)});
+  start.id = 'start-apply';
+  return ui.el('div', {class:'choice-foot'},
+    ui.el('span', {id:'apply-readiness-hint', class:'readiness-hint', 'aria-live':'polite',
+      text:readinessHint(ctx, ready)}), start);
+}
+
 function renderChoices(ctx) {
   if (!choicesHost) return;
   if (!form.mode) {
@@ -500,6 +510,7 @@ function renderChoices(ctx) {
     renderImpact(ctx);
     return;
   }
+  if (impactHost && (nodesState.loading || nodesState.error)) impactHost.hidden = true;
   if (nodesState.loading) {
     choicesHost.replaceChildren(ui.el('div', { class:'loading-inline', role:'status' },
       ui.el('span', { class:'spinner' }), '正在读取 Clash 配置…'));
@@ -512,9 +523,13 @@ function renderChoices(ctx) {
   const data = nodesState.data;
   const subscriptions = (data?.subscriptions || []).filter(row=>!row.chain);
   if (reconcileSubscriptions(form, subscriptions)) nodesState.selectionNotice='原订阅已不可用，请重新选择订阅和节点。';
-  if (form.gistSaved && !(data?.subscriptions || []).some(row => row.uid === form.gistSaved && row.chain?.gist_import)) {
-    form.gistSaved = '';
-    if (form.gistReplaceUid) form.gistReplaceUid = '';
+  if (form.mode === 'gistImport' && form.gistSaved && !savedGistProfile()) {
+    Object.assign(form, emptyDraft);
+    form.gistError = '原导入配置已不存在，请重新粘贴链接。';
+  }
+  if (isStaticMode() && form.staticSaved && !savedStatic()) {
+    Object.assign(form, emptyDraft);
+    nodesState.selectionNotice = '原静态代理已不存在，请重新填写。';
   }
   if (form.mode!=='single') {
     if (!supportsMode(ctx)) {
@@ -526,7 +541,17 @@ function renderChoices(ctx) {
   }
   if (form.node && !form.regionAuto && !form.regionManual) applyRegionHint(ctx, form.node);
   if (!subscriptions.length) {
-    choicesHost.replaceChildren(ui.note('当前没有可读取的远程订阅。如需快速配置，可把上方「配置方式」切换为「从 Secret Gist 导入配置」或「单一静态 IP 配置」；也可先在 Clash Verge 导入订阅。', 'warn'), reloadButton(ctx));
+    const shortcut = (label, mode) => ui.button(label, {variant:'secondary', onClick:()=>{
+      const control = document.getElementById('configuration-mode');
+      control.value = mode;
+      switchMode(ctx,mode);
+      control.focus();
+    }});
+    choicesHost.replaceChildren(ui.note('还没有订阅。请在 Clash Verge 导入订阅后重新读取，或直接使用下面的其他方式。','info'),
+      ui.el('div',{class:'page-actions'},reloadButton(ctx),
+        ctx.state.capabilities?.static_direct ? shortcut('使用静态 IP','staticDirect') : null,
+        ctx.state.capabilities?.gist_import ? shortcut('粘贴 Gist 链接','gistImport') : null));
+
     return;
   }
   const current = currentSubscription(ctx);
@@ -544,8 +569,10 @@ function renderChoices(ctx) {
     (value) => {
       form.subscription = value;
       nodesState.selectionNotice = '';
-      if (!(currentSubscription(ctx)?.nodes || []).includes(form.node)) form.node = '';
-      form.acknowledged = false;
+      form.node = '';
+      form.search = '';
+      form.regionManual = false;
+
       applyRegionHint(ctx, form.node);
       renderChoices(ctx);
     },
@@ -563,62 +590,45 @@ function renderChoices(ctx) {
   listHost.className = 'node-list';
   listHost.setAttribute('role', 'radiogroup');
   listHost.setAttribute('aria-label', '选择精确节点');
-  const columns = ui.el('div', { class: 'choice-grid' },
-    ui.field('订阅', subSelect),
-    ui.field('出口地区', ui.select(regionOptions(), form.region, (value) => {
+  const region = selectedInside ? ui.field(form.regionAuto ? '出口地区（按节点名称预填，可修改）' : '出口地区',
+    ui.select(regionOptions(), form.region, value => {
       form.region = value;
       form.regionAuto = null;
-      form.regionManual = Boolean(value);
-      form.acknowledged = false;
+      form.regionManual = true;
       renderChoices(ctx);
-    }), '从节点名自动填入地区提示，可随时手动修改。完整网络验收会核对实际出口。'),
-  );
+      choicesHost.querySelector('#exit-region')?.focus();
+    }, {id:'exit-region'})) : null;
 
-  const selected = ui.el('div', { class: 'selected-node' },
-    ui.el('span', { class: 'muted small', text: '已选节点' }),
-    ui.el('strong', { text: form.node || '尚未选择节点' }),
-    form.node ? ui.pill(form.region ? '出口 ' + form.region : '出口地区待选', 'neutral') : null,
-    form.regionAuto ? ui.pill('自动识别 ' + form.regionAuto.code, 'ok') : form.regionManual ? ui.pill('手动选择', 'neutral') : null);
-
-  const ack = ui.checkbox(form.acknowledged, '我已确认所选节点，并了解配置会修改网络与系统设置。', (value) => {
-    form.acknowledged = value;
-    updateStartButton(ctx);
-  });
-
+  const ready = Boolean(selectedInside && form.region && !operationsBlocked(ctx));
   const start = ui.button(stateText(ctx), {
     variant: 'ink',
     icon: 'play',
-    disabled: !form.node || !form.acknowledged || operationsBlocked(ctx),
+    disabled: !ready,
     onClick: () => beginApply(ctx),
   });
   start.id = 'start-apply';
 
   const toolbar = ui.el('div', { class: 'choice-toolbar' }, search, count, reloadButton(ctx));
-  const hint = planNodeMissing
+  const hint = !selectedInside && planNodeMissing
     ? ui.note('上次使用的节点已不在当前订阅中。请重新选择；本项目不会自动替换节点。', 'warn')
     : null;
 
-  const missingHint = form.node && !selectedInside
-    ? ui.note('所选节点不在当前订阅中。请从上方列表重新选择；不会自动替换。', 'warn')
+  const missingHint = !hint && form.node && !selectedInside
+    ? ui.note('原节点已失效，请在第 1 步重新选择。', 'warn')
     : null;
-  const regionHint = form.node && !form.regionAuto && !form.regionManual
-    ? ui.note('未识别出口地区，请手动选择。', 'warn') : null;
-  choicesHost.replaceChildren(...[
-    columns,
-    nodesState.selectionNotice ? ui.note(nodesState.selectionNotice, 'warn') : null,
-    hint,
-    toolbar,
-    listHost,
-    selected,
-    regionHint,
-    missingHint,
-    ui.el('div', { class: 'ack-row' }, ack),
-    ui.el('div', { class: 'choice-foot' },
-      ui.el('div', { class: 'choice-foot-left' },
-        ui.helpTip('配置需要管理员权限，期间可能短暂中断网络。详细改动可展开下方对照表查看，执行前会再次确认。', '配置影响'),
-        ui.el('span', { id: 'apply-readiness-hint', class: 'readiness-hint', 'aria-live': 'polite' })),
-      start),
-  ].filter(Boolean));
+  const picker = ui.el('div', {class:'setup-picker'},
+    step('1', '选择一个海外节点'),
+    subscriptions.length > 1 ? ui.field('订阅', subSelect) : ui.el('p', {class:'muted', text:current.name}),
+    nodesState.selectionNotice ? ui.note(nodesState.selectionNotice, 'warn') : hint,
+    toolbar, listHost);
+  const review = ui.el('div', {class:'setup-review'},
+    step('2', '核对节点和地区'),
+    selectedInside ? ui.el('strong', {class:'setup-node', text:form.node}) : missingHint,
+    region,
+    ui.el('span', {id:'apply-readiness-hint', class:'readiness-hint', 'aria-live':'polite',
+      text:readinessHint(ctx, ready, selectedInside)}),
+    start);
+  choicesHost.replaceChildren(ui.el('div', {class:'setup-columns'}, picker, review));
   renderNodeList(ctx, count);
   renderImpact(ctx);
   updateStartButton(ctx);
@@ -673,7 +683,7 @@ function selectNode(ctx, name) {
   const scroll = listHost.scrollTop;
   if (name !== form.node) form.regionManual = false;
   form.node = name;
-  form.acknowledged = false;
+
   applyRegionHint(ctx, name);
   renderChoices(ctx);
   listHost.scrollTop = scroll;
@@ -692,10 +702,9 @@ function applyRegionHint(ctx, name) {
 function readinessHint(ctx, ready, inside) {
   if (operationsBlocked(ctx)) return '当前有进行中或待恢复的操作';
   if (form.mode === 'single') {
-    if (!form.node || !inside) return '请先从上方列表选择一个节点';
-    if (!form.region) return '请选择出口地区';
-    if (!form.acknowledged) return '请勾选上方确认框后继续';
-    return '准备就绪，点击预览变更后再确认';
+    if (!form.node || !inside) return '请先在第 1 步选择节点。';
+    if (!form.region) return '请选择节点所在的国家或地区。';
+    return '下一步可以查看改动，确认后才会生效。';
   }
   if (form.mode === 'gistImport') {
     if (form.gistLoading) return '正在读取并校验 Secret Gist…';
@@ -704,14 +713,13 @@ function readinessHint(ctx, ready, inside) {
       if (!form.chainName.trim()) return '请填写配置名称';
       if (chainNameConflict()) return '该配置名称已被已有配置使用，请换一个名称';
     }
-    if (!form.region) return '请选择最终出口地区';
+    if (!form.region) return '请选择节点所在的国家或地区。';
     if (!ready) return '请先读取有效的 Secret Gist 配置';
-    if (!form.acknowledged) return '请勾选上方确认框后继续';
-    return '准备就绪，点击预览变更后再确认';
+    return '核对出口后，下一步查看改动。';
   }
   const rows = (nodesState.data?.subscriptions || []).filter(r => !r.chain);
   if (form.mode !== 'staticDirect' && !hasFrontChoice(rows)) {
-    return isStaticMode() && form.staticSaved ? '原前置节点已不可用，请切换「新建配置」重新设置' : '请选择前置（第一跳）订阅和节点';
+    return isStaticMode() && form.staticSaved ? '原前置节点已不可用，请切换「新建配置」重新设置' : '请先选择前置节点。';
   }
   if (isStaticMode() && !form.staticSaved) {
     const endpoint = staticEndpoint();
@@ -721,15 +729,14 @@ function readinessHint(ctx, ready, inside) {
     if (!(/^[0-9]{1,5}$/.test(form.staticPort) && endpoint.port >= 1 && endpoint.port <= 65535)) return '请填写有效端口（1–65535）';
     if (Boolean(endpoint.username) !== Boolean(endpoint.password)) return '代理用户名和密码需同时填写或同时留空';
   } else if (form.mode === 'chain') {
-    if (!rows.some(r => r.uid === form.subscription && r.nodes.includes(form.node))) return '请选择后置（第二跳）订阅和节点';
+    if (!rows.some(r => r.uid === form.subscription && r.nodes.includes(form.node))) return '请选择最终出口节点。';
     if (form.subscription === form.frontSubscription && form.node === form.frontNode) return '前置与后置不能选择同一节点';
   }
   if (!form.chainName.trim()) return '请填写配置名称';
   if (chainNameConflict()) return '该配置名称已被已有配置使用，请换一个名称，或在「已保存配置」中选择它';
-  if (!form.region) return '请选择最终出口地区';
+  if (!form.region) return isStaticMode() ? '请选择代理商提供的 IP 所在地区。' : '请确认出口节点所在地区。';
   if (!ready) return '请补全上方配置项';
-  if (!form.acknowledged) return '请勾选上方确认框后继续';
-  return '准备就绪，点击预览变更后再确认';
+  return '核对出口后，下一步查看改动。';
 }
 
 function updateStartButton(ctx) {
@@ -739,7 +746,7 @@ function updateStartButton(ctx) {
   const current = currentSubscription(ctx);
   const inside = Boolean(current && (current.nodes || []).includes(form.node));
   const ready = form.mode === 'single' ? Boolean(form.node && inside) : form.mode === 'gistImport' ? gistImportReady() : chainReady();
-  const enabled = Boolean(form.region && ready && form.acknowledged && !operationsBlocked(ctx));
+  const enabled = Boolean(form.region && ready && !operationsBlocked(ctx));
   button.disabled = !enabled;
   button.title = form.mode === 'single' && form.node && !inside ? '所选节点不在当前订阅中，请重新选择。' : '';
   const hint = document.getElementById('apply-readiness-hint');
@@ -750,9 +757,8 @@ function updateStartButton(ctx) {
 }
 
 function stateText(ctx) {
-  if (form.mode === 'gistImport') return form.gistReplaceUid ? '预览导入更新' : '预览导入配置';
-  if (isStaticMode()) return '预览静态 IP 配置';
-  return form.mode === 'chain' ? '预览链式代理配置' : '预览单一节点配置';
+  if (form.mode === 'gistImport' && form.gistReplaceUid) return '预览更新';
+  return '下一步 · 查看改动';
 }
 
 function isStaticMode() {
@@ -771,7 +777,7 @@ function proxyRoute(selection) {
 }
 
 function savedStatic() {
-  return nodesState.data?.subscriptions?.find(row => row.uid === form.staticSaved && row.chain?.static_exit &&
+  return nodesState.data?.subscriptions?.find(row => row.uid === form.staticSaved && !row.chain?.gist_import && row.chain?.static_exit &&
     Boolean(row.chain.direct) === (form.mode === 'staticDirect'));
 }
 
@@ -830,15 +836,17 @@ async function fetchGistPreview(ctx, { savedUid = '', privateOptions = {}, revie
     form.gistReplaceUid = result.replace_uid || savedUid || '';
     const existingName = savedUid ? savedGistProfile()?.chain?.name : '';
     form.chainName = existingName || result.summary?.default_name || '';
-    form.acknowledged = false;
+
     const hint = result.summary?.region_hint;
     if (hint?.code) {
       form.region = hint.code;
       form.gistRegionSource = hint.source || 'name';
       form.regionAuto = hint.source === 'gist' ? null : hint;
       form.regionManual = false;
-    } else if (!form.regionManual) {
+    } else {
       form.region = '';
+      form.regionManual = false;
+      form.regionAuto = null;
       form.gistRegionSource = '';
       form.regionAuto = null;
     }
@@ -852,7 +860,7 @@ async function fetchGistPreview(ctx, { savedUid = '', privateOptions = {}, revie
     }
   }
   if (review && verified && withGroups && form.mode === 'gistImport' && form.region && gistImportReady() &&
-      (!ctx.page || ctx.page() === 'overview')) await beginApply(ctx, true);
+      (!ctx.page || ctx.page() === 'overview')) await beginApply(ctx);
 }
 
 let reviewing = false;
@@ -862,22 +870,24 @@ async function confirmApply(ctx, region, node, options, quick = false) {
   reviewing = true;
   const draft = {...form};
   const recorded = ctx.state.plan;
+  const reviewedNodes = nodesState.data;
   const unchanged = () => quick
     ? ['node', 'subscription', 'region'].every(key => recorded?.[key] === ctx.state.plan?.[key])
-    : Object.keys(draft).every(key => draft[key] === form[key]);
+    : reviewedNodes === nodesState.data && Object.keys(draft).every(key => draft[key] === form[key]);
   try {
     if (ctx.refreshManually && previewIsStale(ctx.state)) {
       ui.toast('正在读取本机设置，准备变更预览…', 'info');
       await ctx.refreshManually();
     }
-    if (operationsBlocked(ctx) || !unchanged() || (ctx.page && ctx.page() !== 'overview')) return false;
+    if ((!quick && nodesState.loading) || operationsBlocked(ctx) || !unchanged() || (ctx.page && ctx.page() !== 'overview')) return false;
     const preview = changePreview(ctx.state, region, node);
     if (!quick && draft.mode === 'gistImport' && draft.gistSummary?.private_groups)
-      preview.warning = privateSummary(draft.gistSummary.private_groups);
+      preview.warning = [preview.warning, privateSummary(draft.gistSummary.private_groups)].filter(Boolean).join(' ');
     const ok = await ctx.confirm({...options, title: '配置变更预览', preview,
-      note: '配置将重启 Clash 并执行网络验收，期间会短暂断网。严格防火墙会限制其他出站放行规则。节点故障时保留国内直连，内核停止时阻断公网。请先保存工作。'});
+      description: (options.staticExit ? '海外 TCP 使用静态 IP，海外 UDP 将被阻断。' : '') + '将更新分流和防火墙，关闭 IPv6、定位和自动校时，调整 Windows 地区、格式和时区，清理旧代理并设置浏览器 WebRTC 防护。',
+      note: '请先保存工作。授权管理员权限后，重启 Clash 和自动验收时会短暂断网。严格防火墙会限制其他出站连接。节点故障时保留国内直连，内核停止时阻断公网。'});
     if (!ok) return false;
-    if (!unchanged() || operationsBlocked(ctx)) {
+    if ((!quick && nodesState.loading) || !unchanged() || operationsBlocked(ctx)) {
       ui.toast('配置选择或操作状态已改变，请重新预览。', 'warn');
       return false;
     }
@@ -887,17 +897,12 @@ async function confirmApply(ctx, region, node, options, quick = false) {
   }
 }
 
-async function beginApply(ctx, privateReview = false) {
-  if (!form.mode || operationsBlocked(ctx)) return;
+async function beginApply(ctx) {
+  if (!form.mode || nodesState.loading || nodesState.error || operationsBlocked(ctx)) return;
   if (form.mode !== 'single' && !supportsMode(ctx)) {
     ui.toast('请先退出并重新打开软件，加载链式代理功能。','warn');return;
   }
   if (!form.region) return;
-  if (!form.acknowledged && !(privateReview === true && form.mode === 'gistImport' &&
-      form.gistToken && form.gistSummary?.private_groups)) {
-    ui.toast('请先勾选确认。', 'warn');
-    return;
-  }
   const staticMode = isStaticMode();
   const saved = staticMode ? savedStatic() : null;
   const region = form.region;
@@ -911,15 +916,14 @@ async function beginApply(ctx, privateReview = false) {
       const replaceUid = form.gistReplaceUid || '';
       const summary = form.gistSummary || {};
       const routeText = proxyRoute({
-        name,
+        name: summary.exit_label || name,
         direct: !summary.front_label,
         front_node: summary.front_label,
         static_exit: summary.udp_blocked ? { ip: summary.exit_label } : null,
       });
       const ok = await confirmApply(ctx, region, name, {
+        staticExit: summary.udp_blocked,
         subtitle: name + ' · ' + routeText + ' · 最终出口 ' + region,
-        description: '将在本机重新生成完整 Windows 分流规则、TUN 与系统防护并重启 Clash。' +
-          (summary.private_groups ? privateSummary(summary.private_groups) : ''),
         items: IMPACT,
         noteType: 'warn',
         confirmText: '确认配置',
@@ -943,8 +947,8 @@ async function beginApply(ctx, privateReview = false) {
     const savedGist = savedGistProfile();
     if (!savedGist) return;
     const ok = await confirmApply(ctx, region, savedGist.chain.name, {
+      staticExit: Boolean(savedGist.chain.static_exit),
       subtitle: savedGist.chain.name + ' · ' + proxyRoute(savedGist.chain) + ' · 最终出口 ' + region,
-      description: '将应用以下网络与系统设置并重启 Clash。',
       items: IMPACT,
       noteType: 'warn',
       confirmText: '确认配置',
@@ -979,9 +983,12 @@ async function beginApply(ctx, privateReview = false) {
       chain.static_exit = saved ? saved.chain.static_exit : staticEndpoint();
     } else Object.assign(chain,{exit_subscription:subscription,exit_node:node});
   }
+  const source = currentSubscription(ctx)?.name;
   const ok = await confirmApply(ctx, region, chain?.name || node, {
-    subtitle: (chain ? chain.name+' · '+proxyRoute(chain) : node) + ' · 最终出口 ' + region,
-    description: '将应用以下网络与系统设置并重启 Clash。',
+    staticExit: staticMode,
+    subtitle: (chain ? chain.name+' · '+proxyRoute(chain) : [source,node].filter(Boolean).join(' / ')) +
+      (chain?.static_exit ? ' · ' + (chain.static_exit.protocol || '').toUpperCase() + ' 端口 ' + (chain.static_exit.port || '—') : '') +
+      ' · 出口 ' + (REGIONS.find(([code]) => code === region)?.[1] || region),
     items: IMPACT,
     noteType: 'warn',
     confirmText: '确认配置',
@@ -1048,16 +1055,12 @@ function privateSummary(info) {
 function renderGistImportChoices(ctx) {
   const saved = (nodesState.data?.subscriptions || []).filter(row => row.chain?.gist_import);
   const picked = savedGistProfile();
-  let acknowledgement;
   const setField = (key, value) => {
     form[key] = value;
-    form.acknowledged = false;
-    const check = acknowledgement?.querySelector?.('input');
-    if (check) check.checked = false;
     renderImpact(ctx);
     updateStartButton(ctx);
   };
-  const savedPicker = ui.field('已保存导入配置', ui.select([
+  const savedPicker = ui.field('导入来源', ui.select([
     { value: '', label: '新建：从 Secret Gist 导入' },
     ...saved.map(row => ({
       value: row.uid,
@@ -1078,7 +1081,6 @@ function renderGistImportChoices(ctx) {
       form.region = '';
       form.regionAuto = null;
       form.regionManual = false;
-      form.acknowledged = false;
     }
     renderChoices(ctx);
   }));
@@ -1087,33 +1089,23 @@ function renderGistImportChoices(ctx) {
     disabled: form.gistLoading,
     type: 'url',
     autocomplete: 'off',
-    placeholder: '粘贴 Secret Gist 页面地址或 android-clash-meta.yaml Raw 地址',
+    placeholder: '粘贴另一台电脑复制的链接',
     'aria-label': 'Secret Gist 链接',
     oninput: event => {
       form.gistUrl = event.target.value;
-      form.gistToken = '';
-      form.gistSummary = null;
-      form.acknowledged = false;
-      form.gistError = '';
-      renderImpact(ctx);
-      updateStartButton(ctx);
+      fetchBtn.disabled = !form.gistUrl.trim() || operationsBlocked(ctx);
     },
   }) : null;
   let switches = false;
   let remember = false;
   const password = ui.input('', {type: 'password', autocomplete: 'off', disabled: form.gistLoading,
-    placeholder: '留空只读取代理配置', oninput: () => {
-      form.acknowledged = false;
-      const check = acknowledgement?.querySelector?.('input');
-      if (check) {
-        check.checked = false;
-        check.disabled = Boolean(password.value);
-      }
-      updateStartButton(ctx);
+    placeholder: '输入源电脑设置的同步密码', oninput: () => {
+      const review = choicesHost.querySelector('.setup-review');
+      if (review) review.hidden = Boolean(password.value);
     }});
   const readGist = () => {
-    if (switches && !password.value) {
-      ui.toast('恢复开关需要输入 Windows 私人配置同步密码。', 'warn');
+    if ((switches || remember) && !password.value) {
+      ui.toast('请先填写私人配置同步密码。', 'warn');
       return;
     }
     if (!picked && !form.gistUrl.trim()) {
@@ -1126,9 +1118,9 @@ function renderGistImportChoices(ctx) {
     return fetchGistPreview(ctx, {savedUid: picked?.uid || '', privateOptions, review: true});
   };
   const fetchBtn = !picked ? ui.button(form.gistLoading ? '正在读取…' : '读取并校验配置', {
-    variant: 'secondary',
+    variant: 'ink',
     loading: form.gistLoading,
-    disabled: form.gistLoading || operationsBlocked(ctx),
+    disabled: !form.gistUrl.trim() || form.gistLoading || operationsBlocked(ctx),
     onClick: readGist,
   }) : null;
   if (fetchBtn) fetchBtn.id = 'fetch-gist-import';
@@ -1164,7 +1156,7 @@ function renderGistImportChoices(ctx) {
       {disabled: form.gistLoading})) : null;
   const summary = form.gistSummary;
   const activeRoute = summary ? proxyRoute({
-    name: form.chainName.trim() || summary.default_name,
+    name: summary.exit_label || summary.default_name,
     direct: !summary.front_label,
     front_node: summary.front_label,
     static_exit: summary.udp_blocked ? { ip: summary.exit_label } : null,
@@ -1175,8 +1167,9 @@ function renderGistImportChoices(ctx) {
     form.regionManual = Boolean(value);
     form.regionAuto = null;
     form.gistRegionSource = '';
-    form.acknowledged = false;
-    renderChoices(ctx);
+    if (regionBadge) regionBadge.hidden = true;
+    renderImpact(ctx);
+    updateStartButton(ctx);
   }, { 'aria-label': '最终出口地区' }), '将按所选地区设置系统国家、区域格式和时区；完整网络验收会核对实际出口。') : null;
 
   const regionBadge = form.regionManual ? ui.pill('手动选择', 'neutral')
@@ -1189,42 +1182,28 @@ function renderGistImportChoices(ctx) {
     oninput: event => setField('chainName', event.target.value),
   })) : null;
 
-  acknowledgement = ui.checkbox(form.acknowledged, '我已核对导入的节点配置，并了解将应用完整 Windows 网络防护。', value => {
-    form.acknowledged = value;
-    updateStartButton(ctx);
-  });
-  const start = ui.button(stateText(ctx), {
-    variant: 'ink',
-    icon: 'play',
-    disabled: !form.region || !gistImportReady() || !form.acknowledged || operationsBlocked(ctx),
-    onClick: () => beginApply(ctx),
-  });
-  start.id = 'start-apply';
-
-  choicesHost.replaceChildren(...[
-    ui.el('div', { class: 'chain-toolbar' }, savedPicker, reloadButton(ctx)),
-    fastImport ? null : ui.note(picked
-      ? '直接点下方按钮可沿用本机已保存的节点重新配置；如源电脑换了节点并更新 Gist，点「从原 Secret Gist 重新拉取最新节点」即可同步。'
-      : '粘贴 Secret Gist 链接，按需输入同步密码，点击「读取并校验配置」。核对出口地区后即可配置。无需导入原订阅或登录 GitHub CLI。', 'info'),
+  const restart = () => {
+    if (picked) loadGistSelection(ctx, picked.chain, picked.uid);
+    else {
+      form.gistToken = ''; form.gistSummary = null; form.gistReplaceUid = '';
+      form.region = ''; form.regionAuto = null; form.regionManual = false;
+      form.gistRegionSource = ''; form.chainName = '';
+    }
+    renderChoices(ctx);
+  };
+  const source = !summary && ui.el('div', {class:'setup-picker'},
+    step(1, picked ? '使用已保存的配置或拉取更新' : '粘贴 Secret Gist 链接'),
+    !picked ? ui.field('链接', urlInput, '支持 Gist 页面地址或 android-clash-meta.yaml 的 Raw 地址。') : null,
     fastImport,
-    fastImport ? ui.disclosure({title:'更换密码、调整开关或仅拉取节点', key:'manual-private-import'},
-      privateFields, refetchBtn) : privateFields,
-    summary?.private_groups ? ui.note(privateSummary(summary.private_groups) +
-      ' 导入分组包括 ' + summary.private_groups.names.join('、'), 'warn') : null,
-    !picked ? ui.el('div', { class: 'choice-grid' },
-      ui.field('Secret Gist 链接', urlInput, '支持粘贴 Gist 页面地址或 android-clash-meta.yaml 的 Raw 地址；不需要登录 GitHub CLI。'),
-      ui.el('div', { class: 'choice-foot-left' }, summary ? ui.button('重新选择导入内容', {
-        variant: 'secondary', onClick: () => {
-          form.gistToken = ''; form.gistSummary = null; form.acknowledged = false; renderChoices(ctx);
-        }}) : fetchBtn)) : null,
-    picked && !summary ? ui.el('div', { class: 'stack' },
-      ui.el('div', { class: 'selected-node' },
-        ui.el('span', { class: 'muted small', text: '已保存配置' }),
-        ui.el('strong', { text: picked.chain.name }),
-        picked.chain.gist_hint ? ui.pill('来源 ' + picked.chain.gist_hint, 'neutral') : null,
-        picked.chain.static_exit ? ui.pill('海外 UDP 阻断', 'neutral') : null),
-      fastImport ? null : refetchBtn ? ui.el('div', { class: 'choice-foot-left' }, refetchBtn)
-        : ui.note('此配置未记录原 Gist 链接；如需更新远端节点，请切换「新建：从 Secret Gist 导入」重新粘贴链接。', 'neutral')) : null,
+    privateFields ? ui.disclosure({title:fastImport ? '更换密码或只更新节点' : '同时导入私人配置（可选）',
+      key:'gist-private-options'}, privateFields, fastImport ? refetchBtn : null) : null,
+    !picked ? fetchBtn : fastImport ? null : refetchBtn ||
+      ui.note('没有保存原链接。要更新节点，请选择新建导入并粘贴链接。','neutral'));
+  choicesHost.replaceChildren(...[
+    saved.length ? savedPicker : null,
+    source,
+    summary ? ui.el('div',{class:'chain-toolbar'},step(1,'已读取配置'),
+      ui.button('重新选择导入内容',{variant:'secondary',onClick:restart})) : null,
     form.gistLoading ? ui.el('div', { class: 'choice-foot-left' },
       ui.el('span', { role: 'status', text: '正在读取并校验配置，每个文件最多等待 45 秒。' }),
       ui.button('取消等待', { variant: 'secondary', onClick: () => {
@@ -1232,26 +1211,16 @@ function renderGistImportChoices(ctx) {
         renderChoices(ctx);
       } })) : null,
     form.gistError ? ui.note(form.gistError, 'bad') : null,
-    summary ? ui.el('div', { class: 'stack' },
-      ui.el('div', { class: 'selected-node' },
-        ui.el('span', { class: 'muted small', text: summary.topology_label }),
-        ui.el('strong', { text: summary.exit_label }),
-        summary.gist_hint ? ui.pill('来源 ' + summary.gist_hint, 'neutral') : null,
-        summary.udp_blocked ? ui.pill('海外 UDP 阻断', 'ok') : null,
-        regionBadge),
-      ui.note(summary.udp_blocked
-        ? '已识别为静态 IP 模式：本机配置后海外 TCP 经静态 IP 出口，海外 UDP 阻断，国内与局域网直连。'
-        : '远端配置已通过安全结构校验；本机定时规则更新只更新分流名单，不会自动拉取远端 Gist 换节点。', 'neutral')) : null,
-    activeRoute ? ui.el('p', { class: 'route-preview', text: activeRoute }) : null,
-    (summary || picked) ? ui.el('div', { class: 'choice-grid' }, nameInput, regionSelect) : null,
-    picked && !summary && regionBadge ? ui.el('div', { class: 'choice-foot-left' }, regionBadge) : null,
-    (summary || picked) && !form.region ? ui.note('未识别最终出口地区，请手动选择。', 'warn') : null,
-    acknowledgement,
-    ui.el('div', { class: 'choice-foot' },
-      ui.el('div', { class: 'choice-foot-left' },
-        ui.helpTip('配置需要管理员权限，期间可能短暂中断网络。详细改动可展开下方对照表查看，执行前会再次确认。', '配置影响'),
-        ui.el('span', { id: 'apply-readiness-hint', class: 'readiness-hint', 'aria-live': 'polite' })),
-      start),
+    summary?.private_groups ? ui.note(privateSummary(summary.private_groups) +
+      ' 导入分组包括 ' + summary.private_groups.names.join('、'), 'warn') : null,
+    (summary || picked) && !form.gistLoading ? ui.el('div',{class:'setup-review'},
+      step(2, summary ? '核对导入的节点和地区' : '核对本机保存的节点和地区'),
+      ui.el('div',{class:'choice-foot-left'},
+        ui.el('strong',{text:summary?.topology_label || picked?.chain.name}), regionBadge,
+        (summary ? summary.udp_blocked : picked?.chain.static_exit) ? ui.pill('海外 UDP 阻断','warn') : null),
+      activeRoute ? ui.el('p', {class:'route-preview', text:activeRoute}) : null,
+      ui.el('div', {class:'choice-grid'}, nameInput, regionSelect),
+      reviewFooter(ctx, gistImportReady())) : null,
   ].filter(Boolean));
   renderImpact(ctx);
   updateStartButton(ctx);
@@ -1262,6 +1231,20 @@ function renderChainChoices(ctx) {
   const direct = form.mode === 'staticDirect';
   const rows=(nodesState.data?.subscriptions || []).filter(r=>!r.chain);
   const getSub=uid=>rows.find(r=>r.uid===uid);
+  if (rows.length === 1 && !form.staticSaved) {
+    if (!direct && !form.frontSubscription && !form.frontNode) form.frontSubscription = rows[0].uid;
+    if (!staticMode && !form.subscription && !form.node) form.subscription = rows[0].uid;
+  }
+  if (!form.nameEdited && !form.staticSaved && (!form.chainName || chainNameConflict())) {
+    const base = direct ? '静态出口' : staticMode ? '静态链式' : '双节点';
+    const used = new Set((nodesState.data?.subscriptions || []).flatMap(row =>
+      [row.name, row.chain?.name, ...(row.nodes || []), ...(row.front_groups || [])]));
+    let index = 1;
+    while (used.has(base + ' ' + index)) index++;
+    form.chainName = base + ' ' + index;
+  }
+  const name=ui.input(form.chainName,{placeholder:'输入配置名称', 'aria-label':'配置名称',
+    oninput:event=>{form.nameEdited=true;setField('chainName',event.target.value);}});
   const subOptions=[{value:'',label:'请选择原订阅'},...rows.map(r=>({value:r.uid,label:r.name}))];
   const picker=(label,side)=>{
     const front=side==='front';const uid=front?form.frontSubscription:form.subscription;
@@ -1274,8 +1257,9 @@ function renderChainChoices(ctx) {
     const count=ui.el('span',{class:'muted small','aria-live':'polite'});
     const control=ui.select([],node,value=>{
       if(front){form.frontNode=value;form.frontGroup=groups.includes(value);}else{if(value!==form.node)form.regionManual=false;form.node=value;applyRegionHint(ctx,value);}
-      form.acknowledged=false;renderChoices(ctx);
-    }, {'aria-label':label+'节点'});
+      renderChoices(ctx);
+      choicesHost.querySelector?.('#hop-'+side)?.focus();
+    }, {id:'hop-'+side,'aria-label':label+'节点'});
     function updateChoices() {
       const results=matchNodes(all,form[searchKey]);
       count.textContent=results.length+' / '+all.length+' 项';
@@ -1292,30 +1276,25 @@ function renderChainChoices(ctx) {
       'aria-label':'搜索'+label+'节点',disabled:!all.length,
       oninput:event=>{form[searchKey]=event.target.value;updateChoices();}});
     updateChoices();
-    return ui.el('div',{class:'choice-grid'},
-      ui.field(label+'订阅',ui.select(subOptions,uid,value=>{
+    return ui.el('div',{class:'setup-picker hop-picker'},
+      step(front ? 1 : 2, front ? '选择前置节点' : '选择最终出口节点'),
+      rows.length === 1 && row ? ui.el('p',{class:'muted',text:row.name}) : ui.field('订阅',ui.select(subOptions,uid,value=>{
         if(front){form.frontSubscription=value;form.frontNode='';form.frontGroup=false;}else{form.subscription=value;form.node='';form.regionManual=false;applyRegionHint(ctx,'');}
         form[searchKey]='';
-        form.acknowledged=false;renderChoices(ctx);
+        renderChoices(ctx);
+        choicesHost.querySelector?.('#hop-'+side)?.focus();
       })),
-      ui.el('div',{class:'field'},search,ui.field(label+'节点',control),count,
+      ui.el('div',{class:'field'},all.length ? search : null,ui.field(front ? '前置节点' : '出口节点',control),
+        all.length ? count : row ? ui.note('该订阅没有可选节点，请更换订阅。','warn') : null,
         node && !available ? ui.note('原选项已不可用，请重新选择。','warn') : null));
   };
-  let acknowledgement;
   const setField = (key,value) => {
-    form[key]=value;form.acknowledged=false;
-    const check=acknowledgement?.querySelector?.('input');if(check)check.checked=false;
+    form[key]=value;
+    if (key === 'staticIp') preview.textContent = route();
     renderImpact(ctx);
     updateStartButton(ctx);
   };
-  const name=ui.input(form.chainName,{placeholder:'请输入新配置名称',
-    oninput:event=>setField('chainName',event.target.value)});
-  const acknowledgementLabel = direct ? '我已核对静态代理出口，并了解将应用完整网络防护。' :
-    '我已核对两跳节点及最终出口，并了解将应用完整网络防护。';
-  acknowledgement=ui.checkbox(form.acknowledged,acknowledgementLabel,value=>{form.acknowledged=value;updateStartButton(ctx);});
-  const start=ui.button(stateText(ctx),{variant:'ink',icon:'play',disabled:!form.region || !chainReady() || !form.acknowledged || operationsBlocked(ctx),onClick:()=>beginApply(ctx)});
-  start.id='start-apply';
-  const saved=(nodesState.data?.subscriptions || []).filter(row=>row.chain &&
+  const saved=(nodesState.data?.subscriptions || []).filter(row=>row.chain && !row.chain.gist_import &&
     Boolean(row.chain.static_exit) === staticMode && Boolean(row.chain.direct) === direct);
   const selected=staticMode ? savedStatic() : saved.find(row=>row.chain.name===form.chainName &&
     row.chain.front_subscription===form.frontSubscription && row.chain.front_node===form.frontNode &&
@@ -1325,7 +1304,7 @@ function renderChainChoices(ctx) {
     const row=saved.find(row=>row.uid===value);
     if(row)loadChainSelection(ctx,row.chain,row.uid);
     else {
-      form.chainName='';form.frontSubscription='';form.frontNode='';form.frontGroup=false;form.acknowledged=false;
+      form.nameEdited=false;form.chainName='';form.frontSubscription='';form.frontNode='';form.frontGroup=false;
       form.subscription='';form.node='';form.region='';form.regionAuto=null;form.regionManual=false;
       form.frontSearch='';form.exitSearch='';
       form.staticSaved='';form.staticIp='';form.staticPort='';form.staticUser='';form.staticPassword='';
@@ -1335,40 +1314,61 @@ function renderChainChoices(ctx) {
   const field=(label,key,attrs={})=>ui.field(label,ui.input(form[key],{
     ...attrs,oninput:event=>setField(key,event.target.value),
   }));
-  const endpoint = staticMode && !selected ? ui.el('div',{class:'choice-grid'},
-    ui.field('代理协议',ui.select([{value:'socks5',label:'SOCKS5'},{value:'http',label:'HTTP'},
-      {value:'https',label:'HTTPS'}],form.staticProtocol,value=>setField('staticProtocol',value))),
-    field('公网静态 IPv4','staticIp',{placeholder:'例如 203.0.113.10'}),
-    field('代理端口','staticPort',{inputmode:'numeric',maxlength:5,placeholder:'例如 1080'}),
-    field('代理用户名（可选）','staticUser',{autocomplete:'off'}),
-    field('代理密码（可选）','staticPassword',{type:'password',autocomplete:'new-password'}),
+  const pasteEndpoint = event => {
+    const text = event.clipboardData?.getData('text/plain')?.trim() || '';
+    const match = /^(?:(socks5|https?):\/\/)?(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/i.exec(text);
+    if (!match) {
+      if (text.includes(':') || text.includes('@')) {
+        event.preventDefault();
+        ui.toast('请只粘贴 IP:端口，账号和密码请分开填写。','warn');
+      }
+      return;
+    }
+    event.preventDefault();
+    if (match[1]) form.staticProtocol = match[1].toLowerCase();
+    form.staticIp = match[2];
+    form.staticPort = match[3];
+    renderChoices(ctx);
+    choicesHost.querySelector('#static-address')?.focus();
+  };
+  const endpoint = staticMode && !selected ? ui.el('div',{class:'setup-picker hop-picker'},
+    step(direct ? 1 : 2, '填写静态代理'),
+    field('公网静态 IPv4','staticIp',{id:'static-address',placeholder:'支持粘贴 IP:端口',onpaste:pasteEndpoint,autocomplete:'off'}),
+    ui.el('div',{class:'choice-grid'},
+      ui.field('协议',ui.select([{value:'socks5',label:'SOCKS5'},{value:'http',label:'HTTP'},
+        {value:'https',label:'HTTPS'}],form.staticProtocol,value=>setField('staticProtocol',value))),
+      field('端口','staticPort',{inputmode:'numeric',maxlength:5,placeholder:'例如 1080'})),
+    ui.disclosure({title:'需要账号和密码？',key:'static-login-'+form.mode,open:Boolean(form.staticUser || form.staticPassword)},
+      field('代理用户名','staticUser',{autocomplete:'off'}),
+      field('代理密码','staticPassword',{type:'password',autocomplete:'new-password'}))
   ) : null;
+  const showPickers = !staticMode || !selected;
+  const route = () => proxyRoute({front_node:direct ? '' : form.frontNode || '前置节点',
+    exit_node:staticMode ? selected?.chain.static_exit.ip || (/^[\d.]+$/.test(form.staticIp.trim()) && form.staticIp.trim()) || '静态 IP' : form.node || '出口节点'});
+  const preview = ui.el('p',{class:'route-preview',text:route()});
+  const region = ui.field(staticMode ? '静态 IP 所在地区' : '最终出口地区',
+    ui.select(regionOptions(),form.region,value=>{
+      form.region=value;form.regionManual=true;form.regionAuto=null;
+      renderChoices(ctx);
+      choicesHost.querySelector('#chain-region')?.focus();
+    },{id:'chain-region'}));
+  const review = ui.el('div',{class:'setup-review'},
+    step(showPickers ? (direct ? 2 : 3) : 1, showPickers ? '核对出口和名称' : '核对出口地区'),
+    preview,
+    ui.el('div',{class:'choice-grid'},region,showPickers ? ui.field('配置名称（可修改）',name) : null),
+    staticMode ? ui.el('span',{class:'muted small',text:'海外 TCP 使用静态 IP，海外 UDP 将被阻断。'}) : null,
+    reviewFooter(ctx,chainReady()));
   choicesHost.replaceChildren(...[
-    ui.el('div',{class:'chain-toolbar'},savedPicker,reloadButton(ctx)),
+    saved.length || !direct ? ui.el('div',{class:'chain-toolbar'},saved.length ? savedPicker : null,
+      !direct ? reloadButton(ctx) : null) : null,
     nodesState.selectionNotice ? ui.note(nodesState.selectionNotice,'warn') : null,
     staticMode && !direct && selected && !hasFrontChoice(rows)
-      ? ui.note('此已保存配置的前置节点已不在当前订阅中，请在上方选择「新建配置」重新设置。','warn') : null,
-    ui.note(direct ? 'Clash 直接连接此静态代理；出口故障时海外流量自动断开。' :
-      '任一跳故障时海外流量自动断开，不回落直连。','neutral'),
-    staticMode ? ui.note('海外 TCP 经静态 IP 出口，海外 UDP 阻断，国内与局域网直连。' +
-      (direct ? '' : '流量条显示前置订阅额度。'),'info') :
-      ui.note('流量条显示两份订阅中剩余较少者的缓存用量，到期日取较早者。','info'),
-    !direct && (!staticMode || !selected) ? picker('前置（第一跳）','front') : null,
-    staticMode ? endpoint : picker('后置 / 最终出口（第二跳）','exit'),
-    ui.el('div',{class:'choice-grid'},!staticMode || !selected ? ui.field('配置名称',name) : null,
-      ui.field('最终出口地区',ui.select(regionOptions(),form.region,value=>{
-        form.region=value;form.regionManual=Boolean(value);form.regionAuto=null;form.acknowledged=false;renderChoices(ctx);
-      }),direct ? '按供应商提供的出口地区选择。' : '按第二跳所在地区选择。')),
-    ui.el('p',{class:'route-preview',text:proxyRoute({front_node:direct ? '' : form.frontNode || '前置节点',
-      exit_node:staticMode ? selected?.chain.static_exit.ip || '静态 IP' : form.node || '最终出口节点'})}),
-    form.node && !form.region ? ui.note('未识别最终出口地区，请手动选择。','warn') : null,
-    form.regionManual ? ui.pill('出口地区为手动选择','neutral') : null,
-    acknowledgement,
-    ui.el('div',{class:'choice-foot'},
-      ui.el('div',{class:'choice-foot-left'},
-        ui.helpTip('配置需要管理员权限，期间可能短暂中断网络。详细改动可展开下方对照表查看，执行前会再次确认。','配置影响'),
-        ui.el('span',{id:'apply-readiness-hint',class:'readiness-hint','aria-live':'polite'})),
-      start),
+      ? ui.note('原前置节点已失效，请选择「新建配置」重新设置。','warn') : null,
+    !direct && !rows.length ? ui.note('请先在 Clash Verge 导入订阅，再点「重新读取订阅」。','warn') : null,
+    showPickers ? ui.el('div',{class:'choice-grid hop-grid'},
+      direct ? endpoint : picker('前置（第一跳）','front'),
+      direct ? review : staticMode ? endpoint : picker('后置 / 最终出口（第二跳）','exit')) : null,
+    direct && showPickers ? null : review,
   ].filter(Boolean));
   renderImpact(ctx);
   updateStartButton(ctx);
@@ -1379,8 +1379,8 @@ async function quickReapply(ctx) {
   const plan = ctx.state.plan || {};
   if (!plan.node) return;
   const ok = await confirmApply(ctx, plan.region || 'SG', plan.node, {
+    staticExit: Boolean(plan.chain?.static_exit),
     subtitle: plan.node + ' · 出口 ' + (plan.region || 'SG'),
-    description: '使用上次的节点、订阅和地区重新配置，完成后自动做网络验收（期间会短暂断网）。',
     items: IMPACT,
     confirmText: '重新配置',
     requireCheck: '确认重新配置。',

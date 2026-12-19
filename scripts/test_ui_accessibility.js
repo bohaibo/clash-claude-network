@@ -202,7 +202,7 @@ async function main() {
   assert(!JSON.stringify(stale).includes('Singapore Standard Time'));
   const panel = renderChangePreview(diff);
   assert(panel.textContent.includes('Tokyo Standard Time'));
-  assert(panel.querySelector('[data-change="预计变更"]').open);
+  assert(!panel.querySelector('[data-change="预计变更"]').open);
   assert(!panel.querySelector('[data-change="一致"]').open);
   let submitted = null, captured, reads = 0;
   fixtureState.baseline_status='reuse';
@@ -238,7 +238,7 @@ async function main() {
   const overview = environment('gui/js/pages/overview.js');
   overview.context.host = overview.document.root;
   overview.context.fixture = {subscriptions: [{uid: 'offline', nodes: ['Node A', 'Node B', 'Node C']}], regions: {}};
-  overview.expose('choicesHost=host;nodesState.data=fixture;Object.assign(form,{mode:"single",subscription:"offline",node:"Node A",regionManual:true,acknowledged:true});renderImpact=()=>{};globalThis.probe={form,renderChoices,statusGrid};');
+  overview.expose('choicesHost=host;nodesState.data=fixture;Object.assign(form,{mode:"single",subscription:"offline",node:"Node A",regionManual:true});renderImpact=()=>{};globalThis.probe={form,renderChoices,statusGrid};');
   const picker = overview.context.probe, ctx = {state: {configured: true, plan: {node: 'Node A'}}, busy: false};
   const historical = {...state, verification: {...state.verification, time: new Date(now - 3600000).toISOString()}};
   const grid = picker.statusGrid({state:historical});
@@ -262,7 +262,7 @@ async function main() {
   const second = list.children[1];
   second.focus(); second.handlers.click();
   list = overview.document.root.querySelector('.node-list');
-  assert.equal(picker.form.node, 'Node B'); assert.equal(picker.form.acknowledged, false);
+  assert.equal(picker.form.node, 'Node B');
   assert.equal(overview.document.activeElement, list.querySelector('[aria-checked="true"]'));
   assert.equal(list.scrollTop, 44);
   assert(!second.isConnected, 'test exercises actual form replacement');
@@ -275,12 +275,48 @@ async function main() {
     assert.equal(list.children.filter(node => node.getAttribute('tabindex') === '0').length, 1);
   }
   overview.document.activeElement.handlers.keydown({key:'Tab', preventDefault() { throw Error('Tab must keep native behavior'); }});
-  ctx.state.operation = {pending_rule_update:true}; picker.form.acknowledged=true; picker.renderChoices(ctx);
+  ctx.state.operation = {pending_rule_update:true};  picker.renderChoices(ctx);
   assert(overview.document.getElementById('start-apply').disabled);
+
+  // Single-node setup must require an explicit choice even with a recorded plan.
+  const fresh = environment('gui/js/pages/overview.js');
+  fresh.expose('globalThis.setup=render;');
+  let approval = null, submittedJobs = [];
+  const fixture = {
+    subscriptions: ['a','b'].map(uid => ({uid, name:'Source '+uid, nodes:['Shared','Unknown']})),
+    plan_subscription:'a', plan_node:'Shared', plan_region:'SG',
+    regions:{a:{Shared:{code:'JP'}}},
+  };
+  const freshCtx = {state:{configured:false}, loadNodes:async()=>fixture,
+    confirm:async options=>{approval=options;return false;},startJob:job=>submittedJobs.push(job)};
+  fresh.document.root.append(fresh.context.setup(freshCtx));
+  await new Promise(resolve=>setImmediate(resolve));
+  const get=id=>fresh.document.getElementById(id);
+  const selectFirst=()=>fresh.document.root.querySelector('.node-list').children[0].handlers.click();
+  assert(!get('exit-region'));
+  assert(get('start-apply').disabled);
+  selectFirst();
+  assert.equal(get('exit-region').value,'JP');
+  assert(!get('start-apply').disabled);
+  await get('start-apply').handlers.click();
+  assert(approval.requireCheck && approval.subtitle.includes('Source a / Shared'));
+  assert.equal(submittedJobs.length,0);
+  fresh.document.root.querySelector('[aria-label="选择订阅"]').handlers.change({target:{value:'b'}});
+  assert(!get('exit-region') && get('start-apply').disabled);
+  selectFirst();
+  assert(get('start-apply').disabled);
+  get('exit-region').handlers.change({target:{value:'US'}});
+  assert(!get('start-apply').disabled);
+  freshCtx.confirm=async()=>true;
+  await get('start-apply').handlers.click();
+  assert.equal(submittedJobs.length,1);
+  assert.equal(submittedJobs[0].subscription,'b');
+  assert.equal(submittedJobs[0].region,'US');
+  assert.equal(submittedJobs[0].node,'Shared');
 
   const updates = environment('gui/js/pages/updates.js');
   updates.expose('globalThis.page=render;');
-  const pending = {state: {configured:true, operation:{pending_rule_update:true},update:{mode:'scheduled'}}, busy:false};
+  const pending = {state: {configured:true, operation:{pending_rule_update:true},update:{mode:'scheduled',days:8}}, busy:false};
   updates.document.root.append(updates.context.page(pending));
   assert(byText(updates.document.root,'立即更新').disabled);
   assert(byText(updates.document.root,'保存更新方式').disabled);
@@ -298,6 +334,9 @@ async function main() {
   updates.document.root.querySelector('select').handlers.change({target:{value:'7'}});
   updates.document.root.replaceChildren(updates.context.renderUpdates(pending));
   assert.equal(updates.document.root.querySelector('select').value,'7');
+  assert(!updates.document.root.querySelectorAll('input').some(node=>node.getAttribute('type')==='number'));
+  updates.document.root.querySelector('select').handlers.change({target:{value:'custom'}});
+  updates.document.root.replaceChildren(updates.context.renderUpdates(pending));
   const dayControl=updates.document.root.querySelectorAll('input').find(node=>node.getAttribute('type')==='number');
   dayControl.handlers.input({target:{value:'9'}});
   assert.equal(updates.document.root.querySelector('select').value,'custom','editing days switches the selector to custom');
@@ -383,7 +422,7 @@ async function main() {
     const rules=updates.context.renderUpdates(pending);
     assert(byText(rules,'保存更新方式').disabled);assert(byText(rules,'立即更新').disabled);
     software.context.refreshPackage(pending);assert(byText(software.document.root,'生成 ZIP 安装包').disabled);
-    ctx.state.operation=operation;picker.form.acknowledged=true;picker.renderChoices(ctx);
+    ctx.state.operation=operation;picker.renderChoices(ctx);
     assert(overview.document.getElementById('start-apply').disabled);
   }
   pending.state.operation={settings_pending:[{id:'a'.repeat(32)}],pending_rule_update:true};
@@ -470,7 +509,7 @@ async function main() {
     loadNodes:async()=>{discoveryCount++;return new Promise(resolve=>{finishDiscovery=resolve;});}};
   dynamic.document.root.append(dynamic.context.setup(configureCtx));
   const mobileCard = dynamic.document.getElementById('mobile-export-card');
-  assert.equal(dynamic.document.root.children[0].children.at(-1), mobileCard, 'mobile export is below the configuration form');
+  assert.equal(dynamic.document.root.children[0].children.at(-1), mobileCard.parentNode.parentNode, 'mobile export is below the configuration form');
   assert(dynamic.document.getElementById('download-mobile-android').disabled);
   assert(dynamic.document.getElementById('download-mobile-ios').disabled);
   configureCtx.state.configured = true;
@@ -481,10 +520,10 @@ async function main() {
   const modeSelect=dynamic.document.getElementById('configuration-mode');
   const fields=dynamic.document.root.querySelector('.choice-area');
   const choose=value=>modeSelect.handlers.change({target:{value}});
-  assert.equal(modeSelect.value,'');
-  assert.equal(modeSelect.children.length,6);
-  assert.equal(fields.children.length,0);
-  assert.equal(discoveryCount,0);
+  assert.equal(modeSelect.value,'single');
+  assert.equal(modeSelect.children.length,5);
+  assert(fields.textContent.includes('正在读取'));
+  assert.equal(discoveryCount,1);
   modeSelect.focus();
   choose('gistImport');
   assert(fields.textContent.includes('正在读取'));
@@ -510,10 +549,90 @@ async function main() {
   assert(fields.querySelector('[aria-label="前置（第一跳）节点"]'));
   assert(fields.querySelector('[aria-label="后置 / 最终出口（第二跳）节点"]'));
   assert(!fields.textContent.includes('公网静态 IPv4'));
-  choose('');
-  assert.equal(fields.children.length,0);
+  const existing = environment('gui/js/pages/overview.js');
+  existing.expose('globalThis.setup=render;');
+  existing.document.root.append(existing.context.setup({state:{configured:true, plan:{node:'Saved'}}}));
+  assert.equal(existing.document.getElementById('configuration-mode').value,'');
+  assert.equal(existing.document.root.querySelector('.choice-area').children.length,0);
+  assert(existing.document.getElementById('quick-reapply'));
   assert.equal(dynamic.document.activeElement,modeSelect);
   assert(modeSelect.isConnected);
+
+  const wizard = environment('gui/js/pages/overview.js');
+  wizard.context.AbortController=AbortController;
+  wizard.expose('globalThis.setup=render;globalThis.fields=form;');
+  const demo = wizard.document;
+  const testForm = wizard.context.fields;
+  const approvals=[], runs=[];
+  const sampleCtx={state:{capabilities:configureCtx.state.capabilities},
+    loadNodes:async()=>({subscriptions:[{uid:'only',name:'双节点 1',nodes:['Entry','Exit']}],
+      regions:{only:{Exit:{code:'JP'}}}}),
+    api:{post:async()=>({token:'offline',summary:{default_name:'Imported',exit_label:'Demo',region_hint:{code:'SG',source:'gist'}}})},
+    confirm:async options=>{approvals.push(options);return false;},startJob:item=>runs.push(item)};
+  demo.root.append(wizard.context.setup(sampleCtx));
+  await new Promise(resolve=>setImmediate(resolve));
+  const change=(id,value)=>demo.getElementById(id).handlers.change({target:{value}});
+  const next=()=>demo.getElementById('start-apply');
+  change('configuration-mode','chain');
+  assert.equal(testForm.frontSubscription,'only');
+  assert.equal(testForm.subscription,'only');
+  assert.equal(testForm.chainName,'双节点 2');
+  assert(!testForm.node && !testForm.frontNode && next().disabled);
+  change('hop-front','Entry');
+  change('hop-exit','Entry');
+  assert(next().disabled);
+  change('hop-exit','Exit');
+  assert.equal(testForm.region,'JP');
+  assert(!next().disabled);
+  await next().handlers.click();
+  assert(approvals.at(-1).subtitle.includes('Entry → Exit'));
+  for (const mode of ['static','staticDirect']) {
+    change('configuration-mode',mode);
+    if(mode==='static') change('hop-front','Entry');
+    assert(next().disabled);
+    let handled=false;
+    demo.getElementById('static-address').handlers.paste({
+      clipboardData:{getData:()=> 'https://192.0.2.8:8443'},preventDefault:()=>{handled=true;}});
+    assert(handled);
+    assert.equal(testForm.staticProtocol,'https');
+    assert.equal(testForm.staticIp,'192.0.2.8');
+    assert.equal(testForm.staticPort,'8443');
+    assert(next().disabled);
+    change('chain-region','US');
+    assert(!next().disabled);
+    await next().handlers.click();
+    assert(approvals.at(-1).description.includes('UDP'));
+  }
+  change('configuration-mode','gistImport');
+  assert(!next());
+  const fetch=demo.getElementById('fetch-gist-import');
+  assert(fetch.disabled);
+  demo.root.querySelector('[aria-label="Secret Gist 链接"]').handlers.input({target:{value:'offline-fixture'}});
+  assert(!fetch.disabled);
+  await fetch.handlers.click();
+  assert.equal(testForm.region,'SG');
+  assert(!next().disabled);
+  await next().handlers.click();
+  assert(approvals.at(-1).subtitle.includes('Imported'));
+  assert.equal(approvals.length,4);
+  assert(approvals.every(item=>item.requireCheck));
+  assert.equal(runs.length,0);
+  byText(demo.root,'重新选择导入内容').handlers.click();
+  assert(!next() && !testForm.gistToken);
+
+  wizard.expose("Object.assign(form,{mode:'staticDirect',staticSaved:'removed',staticIp:'192.0.2.1',staticPort:'443'});globalThis.redraw=renderChoices;");
+  wizard.context.redraw(sampleCtx);
+  assert(!testForm.staticSaved && !testForm.staticIp && next().disabled);
+  assert(demo.root.textContent.includes('原静态代理已不存在'));
+  wizard.expose("Object.assign(form,{mode:'gistImport',gistSaved:'removed',gistToken:'obsolete',gistSummary:{}});");
+  wizard.context.redraw(sampleCtx);
+  assert(!testForm.gistToken && !next());
+  assert(demo.root.textContent.includes('原导入配置已不存在'));
+  wizard.expose("form.mode='single';nodesState.data={subscriptions:[]};");
+  wizard.context.redraw(sampleCtx);
+  byText(demo.root,'粘贴 Gist 链接').handlers.click();
+  assert.equal(testForm.mode,'gistImport');
+  assert(demo.getElementById('fetch-gist-import').disabled);
 
   const networkPage=environment('gui/js/pages/network.js');
   networkPage.expose('globalThis.card=verificationCard;');

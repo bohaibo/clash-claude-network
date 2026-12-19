@@ -348,12 +348,12 @@ async function main() {
   `, overviewContext);
   overviewContext.renderChain('SG', false);
   assert.ok(!chainChildren.includes('null'), 'hidden region hints must not appear as text');
-  assert.ok(chainChildren.some(child => child.args?.[1]?.text === '电脑 → fixture-hk → fixture-sg → 目标网站'));
-  assert.ok(chainChildren.some(child => child.name === 'checkbox' && child.args[1].includes('我已核对两跳节点')));
+  assert.ok(walk(chainChildren).some(child => child.args?.[1]?.text === '电脑 → fixture-hk → fixture-sg → 目标网站'));
+  assert.ok(!walk(chainChildren).some(child => child.name === 'checkbox'), 'approval belongs in the final dialog');
   overviewContext.renderChain('', false);
-  assert.ok(chainChildren.some(child => child.args?.[0] === '未识别最终出口地区，请手动选择。'));
+  assert.ok(walk(chainChildren).some(child => child.name === 'select' && child.args[3]?.id === 'chain-region'));
   overviewContext.renderChain('SG', true);
-  assert.ok(chainChildren.some(child => child.args?.[0] === '出口地区为手动选择'));
+  assert.ok(walk(chainChildren).some(child => child.name === 'select' && child.args[1] === 'SG'));
   console.log('GUI task lifecycle offline checks passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
