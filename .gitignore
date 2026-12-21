@@ -7,3 +7,5 @@
 *.zip
 *.pfx
 *.key
+__pycache__/
+*.pyc
