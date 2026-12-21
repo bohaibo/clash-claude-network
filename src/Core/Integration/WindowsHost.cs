@@ -45,17 +45,26 @@ public static class WindowsHost
         if (schedule.Checked().Mode == "manual") settings.Disable();
         else settings.Save(schedule);
     }
-    static DeviceSource Device(EnvironmentView view, RuleFiles files)
+    static DeviceSource Device(string clientRoot, RuleFiles files)
     {
         var inventory = files.Capture();
         var active = inventory.Profiles.Single(p => p.Id == inventory.Active);
         GeoData? geo = null;
         try
         {
-            geo = GeoData.Decode(File.ReadAllBytes(Files.Child(view.Root, "geosite.dat")), File.ReadAllBytes(Files.Child(view.Root, "geoip.dat")));
+            geo = GeoData.Decode(File.ReadAllBytes(Files.Child(clientRoot, "geosite.dat")), File.ReadAllBytes(Files.Child(clientRoot, "geoip.dat")));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { /* Android needs no GeoData. */ }
-        return DeviceSource.FromPlan(view.Root, active.Id, active.Request, geo, true);
+        return DeviceSource.FromPlan(clientRoot, active.Id, active.Request, geo, true);
+    }
+    sealed class ReadOnlyRuleFiles(string root, Func<RuleContext> context) : IRuleFiles
+    {
+        public Dictionary<string, byte[]> ClientFiles() => WindowsClient.ReadFiles(root);
+        public RuleContext Context() => context();
+        public Request WithCache(Request input) => LanCache.Read(root, input);
+        public void ReplaceClient(string path, byte[]? expected, byte[]? value) => throw new NotSupportedException();
+        public void Check(string yaml) => throw new NotSupportedException();
+        public void ReloadAndConfirm(Candidate expected) => throw new NotSupportedException();
     }
     static WindowsTarget ManagedTarget(LocalStore store, EnvironmentView view)
     {
@@ -114,10 +123,11 @@ public static class WindowsHost
         DeviceSource Current()
         {
             new Journal(store.Root).Available();
-            var view = Client();
-            var target = ManagedTarget(store, view);
-            var client = new WindowsRuleFiles(target, () => ProfileRegistry.Load(store.Root, new()));
-            return Device(view, new RuleFiles(store.Root, client));
+            var plan = Files.Read(Files.Child(store.Root, "plan.json"));
+            Need(CoreService.Running && plan["locally_verified"]?.GetValue<bool>() == true);
+            string root = WindowsClient.DefaultRoot;
+            var client = new ReadOnlyRuleFiles(root, () => ProfileRegistry.Load(store.Root, new()));
+            return Device(root, new RuleFiles(store.Root, client));
         }
         return new Sync(store.Root, new Remote(new GithubCli(Tool(@"GitHub CLI\gh.exe"))), Current);
     }
@@ -290,7 +300,7 @@ public static class WindowsHost
             var inventory = files.Capture();
             return inventory.Profiles.Single(p => p.Id == inventory.Active);
         }
-        DeviceSource Current() => Device(view, files);
+        DeviceSource Current() => Device(view.Root, files);
         var sync = new Sync(root, new Remote(new GithubCli(Tool(@"GitHub CLI\gh.exe"))), Current);
         if (msg.Mode == HostMode.Scheduled)
         {

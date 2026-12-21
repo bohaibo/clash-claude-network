@@ -665,6 +665,10 @@
       <Trigger Property="IsExpanded" Value="True">
        <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
       </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Opacity" Value="0.5"/>
+       <Setter TargetName="HeaderSite" Property="Cursor" Value="Arrow"/>
+      </Trigger>
      </ControlTemplate.Triggers>
     </ControlTemplate>
    </Setter.Value>
