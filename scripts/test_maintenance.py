@@ -172,6 +172,8 @@ if((Get-VerificationFailureMessage 'fallback') -cne 'fallback'){throw 'Missing e
   result=subprocess.run(['powershell.exe','-NoProfile','-File',str(probe),str(client.PROJECT/'scripts/run.ps1'),str(folder)],capture_output=True)
   self.assertEqual(result.returncode,0,result.stderr.decode('utf-8',errors='replace'))
  def proxy_fixture(self,original_exists=True):
+  # Exercise only the fixture files, independent of the runner's Git overrides.
+  self.enterContext(patch.dict(os.environ,{'GIT_CONFIG_COUNT':'0'}))
   self.saved=self.local/'before';self.saved.mkdir()
   self.apps=self.local/'应用设置';self.apps.mkdir()
   originals={'.gitconfig':'[user]\n name = Original user\n[http]\n proxy = http://original.invalid:8080\n',

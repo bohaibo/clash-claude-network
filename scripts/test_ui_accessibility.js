@@ -44,7 +44,7 @@ function environment(page) {
   const document = {activeElement: null, createElement: tag => new Element(tag, document),
     createTextNode: text => { const node = new Element('#text', document); node.textContent = text; return node; },
     getElementById: id => document.root?.querySelector('#' + id)};
-  const context = vm.createContext({document, Node: Element, icon: () => document.createElement('svg'),
+  const context = vm.createContext({document, TextEncoder, Node: Element, icon: () => document.createElement('svg'),
     setTimeout: () => 0, clearTimeout() {}, console,
     overview() {}, network() {}, bypass() {}, snapshots() {}, updates() {}, logs() {}, help() {},
     refreshSoftwareControl() {}, api: {}, updatesHasDraft: () => false});
@@ -599,6 +599,9 @@ async function main() {
     assert.equal(testForm.staticPort,'8443');
     assert(next().disabled);
     change('chain-region','US');
+    assert(next().disabled);
+    assert(demo.root.textContent.includes('公网 IPv4'));
+    demo.getElementById('static-address').handlers.input({target:{value:'93.184.215.1'}});
     assert(!next().disabled);
     await next().handlers.click();
     assert(approvals.at(-1).description.includes('UDP'));

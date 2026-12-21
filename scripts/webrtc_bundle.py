@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from atomic_files import retry_sharing_violation
 
 PROJECT = Path(__file__).resolve().parents[1]
 FILES = ('manifest.json', 'background.js', 'block.js', 'README.md')
@@ -49,7 +50,9 @@ def prepare(root=None, project=PROJECT):
     try:
         for name, raw in data.items():
             (temporary / name).write_bytes(raw)
-        os.rename(temporary, target)
+        # A reader of a child file can briefly block the directory rename.
+        # Windows rename must still refuse a destination created by another writer.
+        retry_sharing_violation(os.rename, temporary, target)
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)

@@ -2,7 +2,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const source=fs.readFileSync('gui/js/pages/overview.js','utf8').replace(/^import .*;\r?\n/gm,'').replace(/export /g,'');
 const warnings=[];
-const context=vm.createContext({AbortController,ui:{toast:message=>warnings.push(message),el:()=>({})},icon(){},console});
+const context=vm.createContext({AbortController,TextEncoder,ui:{toast:message=>warnings.push(message),el:()=>({})},icon(){},console});
 vm.runInContext(source+'\nglobalThis.probe={form,beginApply,applyRegionHint,chainReady,switchMode,loadChoices,testHost:()=>{choicesHost={replaceChildren(){}};renderChoices=()=>{};},resetDrafts:()=>{modeDrafts.single=null;modeDrafts.chain=null;},setData:d=>nodesState.data=d};',context);
 const p=context.probe,jobs=[],confirmations=[];
 const saved={name:'Saved chain',front_subscription:'front',front_node:'Entry HK',exit_subscription:'exit',exit_node:'Exit SG'};
@@ -65,6 +65,30 @@ const ctx={state:{configured:true,capabilities:{managed_chain:true}},confirm:asy
  assert(!p.chainReady());
  p.form.staticPassword='test-secret';
  assert(p.chainReady());
+ for (const ip of ['0.0.0.0','10.1.2.3','100.64.0.1','100.127.255.255','127.0.0.1','169.254.1.2',
+   '172.31.1.1','192.0.0.11','192.0.2.1','192.168.1.1','198.19.0.1','198.51.100.1',
+   '203.0.113.1','224.0.0.1','255.255.255.255','001.2.3.4','256.0.0.1']) {
+   p.form.staticIp=ip;
+   assert(!p.chainReady(),ip);
+ }
+ for (const ip of ['100.63.255.255','100.128.0.0','172.32.0.1','192.0.0.9','192.0.0.10','93.184.215.1']) {
+   p.form.staticIp=ip;
+   assert(p.chainReady(),ip);
+ }
+ p.form.staticUser='a:b';
+ assert(p.chainReady());
+ p.form.staticProtocol='https';
+ assert(!p.chainReady());
+ p.form.staticUser='测'.repeat(85);
+ assert(p.chainReady());
+ p.form.staticUser+='x';
+ assert(!p.chainReady());
+ p.form.staticUser='test';
+ for (const invalid of ['a\n','\x7f','\ud800','x'.repeat(256)]) {
+   p.form.staticPassword=invalid;
+   assert(!p.chainReady());
+ }
+ p.form.staticPassword='test-secret';
  await p.beginApply(ctx);
  assert.equal(jobs.at(-1).node,'Entry HK');
  assert.equal(jobs.at(-1).subscription,'front');

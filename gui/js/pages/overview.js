@@ -722,12 +722,8 @@ function readinessHint(ctx, ready, inside) {
     return isStaticMode() && form.staticSaved ? '原前置节点已不可用，请切换「新建配置」重新设置' : '请先选择前置节点。';
   }
   if (isStaticMode() && !form.staticSaved) {
-    const endpoint = staticEndpoint();
-    const octets = endpoint.ip.split('.');
-    const validIp = octets.length === 4 && octets.every(octet => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) < 256);
-    if (!validIp) return '请填写有效的公网 IPv4 地址';
-    if (!(/^[0-9]{1,5}$/.test(form.staticPort) && endpoint.port >= 1 && endpoint.port <= 65535)) return '请填写有效端口（1–65535）';
-    if (Boolean(endpoint.username) !== Boolean(endpoint.password)) return '代理用户名和密码需同时填写或同时留空';
+    const error = staticEndpointError();
+    if (error) return error;
   } else if (form.mode === 'chain') {
     if (!rows.some(r => r.uid === form.subscription && r.nodes.includes(form.node))) return '请选择最终出口节点。';
     if (form.subscription === form.frontSubscription && form.node === form.frontNode) return '前置与后置不能选择同一节点';
@@ -791,6 +787,37 @@ function gistImportReady() {
     return Boolean(form.gistSummary && form.chainName.trim() && !chainNameConflict());
   }
   return Boolean(savedGistProfile());
+}
+
+// Match managed_chain.static_exit and Python 3.13 ipaddress for manual entries.
+function publicIPv4(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4 || !parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) < 256)) return false;
+  const [a,b,c,d] = parts.map(Number);
+  if (a === 192 && b === 0 && c === 0) return d === 9 || d === 10;
+  return !(
+    a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || (b === 0 && c === 2))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113)
+  );
+}
+
+function staticEndpointError() {
+  const {ip, port, protocol, username, password} = staticEndpoint();
+  if (!publicIPv4(ip)) return '请填写有效的公网 IPv4 地址，不能使用内网或保留地址。';
+  if (!/^[0-9]{1,5}$/.test(form.staticPort) || port < 1 || port > 65535) return '请填写有效端口（1–65535）';
+  if (!['socks5','http','https'].includes(protocol)) return '请选择代理协议。';
+  if (Boolean(username) !== Boolean(password)) return '代理用户名和密码需同时填写或同时留空';
+  if (protocol !== 'socks5' && username.includes(':')) return 'HTTP 和 HTTPS 代理用户名不能包含冒号。';
+  for (const [label, value] of [['用户名', username], ['密码', password]]) {
+    if (/[\x00-\x1f\x7f\ud800-\udfff]/u.test(value)) return '代理' + label + '含有无效字符。';
+    if (value.length > 255 || new TextEncoder().encode(value).length > 255) return '代理' + label + '不能超过 255 个 UTF-8 字节。';
+  }
+  return '';
 }
 
 function staticEndpoint() {
@@ -1037,11 +1064,7 @@ function chainReady() {
   if (form.mode !== 'staticDirect' && !hasFrontChoice(rows)) return false;
   if (isStaticMode()) {
     if (form.staticSaved) return Boolean(savedStatic());
-    const endpoint = staticEndpoint();
-    const octets = endpoint.ip.split('.');
-    return octets.length === 4 && octets.every(octet => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) < 256) &&
-      /^[0-9]{1,5}$/.test(form.staticPort) && endpoint.port >= 1 && endpoint.port <= 65535 &&
-      Boolean(endpoint.username) === Boolean(endpoint.password);
+    return !staticEndpointError();
   }
   return rows.some(r=>r.uid===form.subscription && r.nodes.includes(form.node)) &&
     !(form.subscription===form.frontSubscription && form.node===form.frontNode);
