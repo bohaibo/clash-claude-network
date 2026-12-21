@@ -1,8 +1,6 @@
-# 网络配置中心 · V2（v3.0.2）
+# 网络配置中心（v3.0.2）
 
 独立的 Windows 11 x64 原生桌面工具（.NET 10 WPF 自包含单文件），配合 **Clash Verge Rev / Mihomo** 管理本机海外固定节点分流、严格防火墙、TUN、DNS 过滤、IPv6 禁用、地区时间策略与可逆的浏览器 WebRTC 策略。
-
-> **V1 代码已完整保留**：历史 Python / PowerShell / 本地网页版代码冻结在 [`v1-legacy`](https://github.com/bohaibo/clash-claude-network/tree/v1-legacy) 分支与 [`v1-final`](https://github.com/bohaibo/clash-claude-network/releases/tag/v1-final) 标签（历史发布见 `v2.13.0`、`v2.12.1`）。本分支（`main`）为 V2 原生桌面版。
 
 > **安全与测试边界**：本项目仅支持 Windows 11 x64，不安装或登录 Claude，不管理账号或浏览器指纹。**禁止连接 Claude/Anthropic 进行测试**；开发、回归与验收均不访问真实 Claude 服务或域名，也不启动浏览器测试。真实 Claude/Anthropic 服务、账号可用性、标准浏览器 WebRTC 运行态及 Docker / WSL 虚拟网络内部出口一律标为未验证。
 
@@ -16,25 +14,16 @@
 - **标准浏览器受管 WebRTC 策略**：仅管理 Chrome / Edge / Firefox 的受管策略（含离线备用扩展包摘要校验），不修改默认浏览器资料或语言；恢复时按独立记录还原。
 - **本地存储与诊断**：支持 `.local/` 存储扫描、性能阶段统计、过期文件预览清理与脱敏诊断包导出；软件更新通过 GitHub Releases 拉取并使用内嵌 P-256 SPKI 公钥校验 `.sig` 签名。
 
-## 安装与从 V1 迁移
-
-### 全新安装
+## 安装与使用
 
 1. 手动安装并启动 **Clash Verge Rev** 及其内核服务（`clash_verge_service`），并确保数据目录已有 `geosite.dat` 与 `geoip.dat`。
 2. 从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 下载 `NetworkManager-3.0.2-win-x64.zip`、`NetworkManager-3.0.2-win-x64.zip.sha256`（以及用于程序验签的 `.sig`）。
-3. 核对压缩包 SHA-256 后，将全部文件解压到一个**普通用户可写的独立目录**（不要覆盖旧版目录）。
+3. 核对压缩包 SHA-256 后，将全部文件解压到一个**普通用户可写的独立目录**。
 4. 以普通用户双击运行 **`NetworkManager.exe`**（控制台备用入口：`NetworkManager.exe --menu`）。程序会拒绝以管理员身份直接打开主界面，仅在执行系统操作时按需申请 Windows UAC。
 5. 点击右上角 **「本机操作 → 完整配置」**，选择精确节点与出口地区，核对变更预览后确认应用。写入成功后将自动执行 7 阶段完整网络验收（公网会短暂中断，请先保存工作）。
 6. 修改全局 IPv6 禁用（`DisabledComponents=255`）与区域格式后，建议重启 Windows 使设置全系统生效。
 
 > 发行压缩包已使用本机专用更新私钥生成 `.sig` 签名供程序更新验签；`NetworkManager.exe` 未进行 Windows Authenticode 代码签名。
-
-### 从 V1 迁移
-
-1. 保留 V1 原目录及首次原始快照 `.local/snapshots/`，**不要**提前使用 V2 写入本机配置。
-2. 在 V1 中执行恢复原始快照并确认成功，随后**重启 Windows**，核对防火墙、IPv6、地区及 Clash 原状态正常。
-3. 将 V2 解压到独立目录，**不要复制 V1 的 `.local/`**。两个版本不能同时管理同一台电脑。
-4. 打开 V2 重新选择精确节点，由 V2 创建独立首次基线并执行完整配置与验收。
 
 ## 常用命令行参数
 
@@ -64,7 +53,7 @@ pwsh -NoProfile -File build.ps1 -NoRestore -Live -ReleasePublicKey .local/releas
 
 - `src/Core/`：配置生成与校验、快照恢复与看护、Windows 集成、规则更新与同步、验收与诊断核心
 - `src/Desktop/`：WPF 桌面界面、表单核对、提权进程通信（本地命名管道 + 进程身份校验）
-- `tests/`：离线断言套件、原生适配检查、项目发布边界检查与冻结对照脚本
+- `tests/`：离线断言套件、原生适配检查、项目发布边界检查与离线检查脚本
 - `build.ps1`：本地构建、离线验证与白名单打包脚本
 - `.github/workflows/offline.yml`：Windows runner 离线构建与回归工作流
 
