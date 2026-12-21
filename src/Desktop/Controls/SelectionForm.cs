@@ -15,7 +15,7 @@ internal sealed partial class SelectionForm : StackPanel
     readonly Button refetch = new() { Content = "从已保存的 Gist 重新读取" };
     string? replacement;
     readonly ComboBox frontSource = Sources(), exitSource = Sources(), front = new();
-    readonly ListBox exit = new() { MaxHeight = 112, SelectionMode = SelectionMode.Single };
+    readonly ListBox exit = new() { MaxHeight = 136, SelectionMode = SelectionMode.Single };
     readonly TextBox name = new(), search = new(), endpoint = new(), region = new() { MaxLength = 2 };
     readonly TextBlock count = new(), endpointNote = new() { TextWrapping = TextWrapping.Wrap };
     readonly PasswordBox account = new(), password = new();
@@ -37,8 +37,8 @@ internal sealed partial class SelectionForm : StackPanel
         void Field(string label, FrameworkElement control)
         {
             AutomationProperties.SetName(control, label);
-            var line = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            line.Children.Add(new TextBlock { Text = label, Width = 158, VerticalAlignment = VerticalAlignment.Center });
+            var line = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+            line.Children.Add(new TextBlock { Text = label, Width = 158, VerticalAlignment = VerticalAlignment.Center, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)), FontSize = 13.5 });
             line.Children.Add(control);
             rows.Add(control, line);
             Children.Add(line);

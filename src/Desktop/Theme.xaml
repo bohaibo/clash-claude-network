@@ -1,0 +1,762 @@
+<ResourceDictionary
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+ <!-- Palette Tokens -->
+ <SolidColorBrush x:Key="AppBg" Color="#F5F7FB"/>
+ <SolidColorBrush x:Key="SidebarBg" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="SidebarBorder" Color="#E6ECF4"/>
+ <SolidColorBrush x:Key="CardBg" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="CardBorder" Color="#E4EAF2"/>
+ <SolidColorBrush x:Key="SurfaceMuted" Color="#F8FAFC"/>
+ <SolidColorBrush x:Key="Accent" Color="#0D7A6F"/>
+ <SolidColorBrush x:Key="AccentHover" Color="#0B665D"/>
+ <SolidColorBrush x:Key="AccentPressed" Color="#09544C"/>
+ <SolidColorBrush x:Key="AccentSoft" Color="#E8F7F4"/>
+ <SolidColorBrush x:Key="AccentText" Color="#0F5E56"/>
+ <SolidColorBrush x:Key="TextPrimary" Color="#0F172A"/>
+ <SolidColorBrush x:Key="TextSecondary" Color="#475569"/>
+ <SolidColorBrush x:Key="TextMuted" Color="#64748B"/>
+ <SolidColorBrush x:Key="InputBorder" Color="#CBD5E1"/>
+ <SolidColorBrush x:Key="InputHoverBorder" Color="#94A3B8"/>
+ <SolidColorBrush x:Key="InputFocus" Color="#0D7A6F"/>
+ <SolidColorBrush x:Key="Danger" Color="#C83333"/>
+ <SolidColorBrush x:Key="DangerHover" Color="#AD2828"/>
+ <SolidColorBrush x:Key="DangerSoft" Color="#FEF2F2"/>
+ <SolidColorBrush x:Key="DangerBorder" Color="#FECACA"/>
+ <SolidColorBrush x:Key="DangerText" Color="#B91C1C"/>
+ <SolidColorBrush x:Key="WarningBg" Color="#FFFBEB"/>
+ <SolidColorBrush x:Key="WarningBorder" Color="#FDE68A"/>
+ <SolidColorBrush x:Key="WarningText" Color="#92400E"/>
+ <SolidColorBrush x:Key="InfoBg" Color="#F0FDFA"/>
+ <SolidColorBrush x:Key="InfoBorder" Color="#CCFBF1"/>
+ <SolidColorBrush x:Key="NeutralBg" Color="#F1F5F9"/>
+ <SolidColorBrush x:Key="NeutralHover" Color="#E2E8F0"/>
+ <SolidColorBrush x:Key="NeutralText" Color="#1E293B"/>
+
+ <LinearGradientBrush x:Key="HeroGradient" StartPoint="0,0" EndPoint="1,1">
+  <GradientStop Color="#EDFBF8" Offset="0"/>
+  <GradientStop Color="#F3F9FF" Offset="1"/>
+ </LinearGradientBrush>
+
+ <DropShadowEffect x:Key="CardShadow" BlurRadius="14" ShadowDepth="2" Opacity="0.045" Color="#0F172A"/>
+ <DropShadowEffect x:Key="PopupShadow" BlurRadius="18" ShadowDepth="4" Opacity="0.10" Color="#0F172A"/>
+
+ <!-- Named Card & Typography Styles -->
+ <Style x:Key="Card" TargetType="Border">
+  <Setter Property="Background" Value="{StaticResource CardBg}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="14"/>
+  <Setter Property="Padding" Value="22,18"/>
+  <Setter Property="Effect" Value="{StaticResource CardShadow}"/>
+ </Style>
+
+ <Style x:Key="SubtleCard" TargetType="Border">
+  <Setter Property="Background" Value="{StaticResource SurfaceMuted}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource SidebarBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="12"/>
+  <Setter Property="Padding" Value="16,13"/>
+ </Style>
+
+ <Style x:Key="HeroCard" TargetType="Border">
+  <Setter Property="Background" Value="{StaticResource HeroGradient}"/>
+  <Setter Property="BorderBrush" Value="#CBECE5"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="16"/>
+  <Setter Property="Padding" Value="24,20"/>
+ </Style>
+
+ <Style x:Key="AlertCard" TargetType="Border">
+  <Setter Property="Background" Value="{StaticResource DangerSoft}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource DangerBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="12"/>
+  <Setter Property="Padding" Value="18,14"/>
+ </Style>
+
+ <Style x:Key="WarningCard" TargetType="Border">
+  <Setter Property="Background" Value="{StaticResource WarningBg}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource WarningBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="12"/>
+  <Setter Property="Padding" Value="16,12"/>
+ </Style>
+
+ <Style x:Key="InfoCard" TargetType="Border">
+  <Setter Property="Background" Value="{StaticResource InfoBg}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource InfoBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="12"/>
+  <Setter Property="Padding" Value="16,12"/>
+ </Style>
+
+ <Style x:Key="Muted" TargetType="TextBlock">
+  <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+  <Setter Property="FontSize" Value="13"/>
+  <Setter Property="TextWrapping" Value="Wrap"/>
+  <Setter Property="LineHeight" Value="20"/>
+ </Style>
+
+ <Style x:Key="CardTitle" TargetType="TextBlock">
+  <Setter Property="FontSize" Value="15.5"/>
+  <Setter Property="FontWeight" Value="SemiBold"/>
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+ </Style>
+
+ <Style x:Key="PageSubtitle" TargetType="TextBlock">
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+  <Setter Property="TextWrapping" Value="Wrap"/>
+  <Setter Property="Margin" Value="0,4,0,0"/>
+ </Style>
+
+ <!-- Primary Button (Default) -->
+ <Style TargetType="Button">
+  <Setter Property="Foreground" Value="White"/>
+  <Setter Property="Background" Value="{StaticResource Accent}"/>
+  <Setter Property="BorderBrush" Value="Transparent"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="FontWeight" Value="SemiBold"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Padding" Value="16,9"/>
+  <Setter Property="MinHeight" Value="36"/>
+  <Setter Property="SnapsToDevicePixels" Value="True"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentHover}"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentPressed}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/>
+       <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Opacity" Value="0.48"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Secondary Button -->
+ <Style x:Key="SecondaryButton" TargetType="Button">
+  <Setter Property="Foreground" Value="{StaticResource NeutralText}"/>
+  <Setter Property="Background" Value="{StaticResource NeutralBg}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource InputBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="FontWeight" Value="Medium"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Padding" Value="14,8"/>
+  <Setter Property="MinHeight" Value="36"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource NeutralHover}"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="#CBD5E1"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+       <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Opacity" Value="0.5"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Danger Button -->
+ <Style x:Key="DangerButton" TargetType="Button">
+  <Setter Property="Foreground" Value="White"/>
+  <Setter Property="Background" Value="{StaticResource Danger}"/>
+  <Setter Property="BorderBrush" Value="Transparent"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="FontWeight" Value="SemiBold"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Padding" Value="16,9"/>
+  <Setter Property="MinHeight" Value="36"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource DangerHover}"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="#991B1B"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="#7F1D1D"/>
+       <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Opacity" Value="0.48"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Danger Outline Button -->
+ <Style x:Key="DangerOutlineButton" TargetType="Button">
+  <Setter Property="Foreground" Value="{StaticResource DangerText}"/>
+  <Setter Property="Background" Value="{StaticResource DangerSoft}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource DangerBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="FontWeight" Value="Medium"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Padding" Value="14,8"/>
+  <Setter Property="MinHeight" Value="36"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="#FEE2E2"/>
+       <Setter TargetName="Bd" Property="BorderBrush" Value="#FCA5A5"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="#FECACA"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Opacity" Value="0.48"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Ghost Button -->
+ <Style x:Key="GhostButton" TargetType="Button">
+  <Setter Property="Foreground" Value="{StaticResource AccentText}"/>
+  <Setter Property="Background" Value="Transparent"/>
+  <Setter Property="BorderBrush" Value="Transparent"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="FontWeight" Value="Medium"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Padding" Value="12,7"/>
+  <Setter Property="MinHeight" Value="32"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoft}"/>
+      </Trigger>
+      <Trigger Property="IsPressed" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="#D1FAE5"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Opacity" Value="0.48"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- TextBox -->
+ <Style TargetType="TextBox">
+  <Setter Property="Background" Value="White"/>
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource InputBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="Padding" Value="10,7"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="SnapsToDevicePixels" Value="True"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="TextBox">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8">
+      <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                    Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputHoverBorder}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputFocus}"/>
+       <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+      </Trigger>
+      <Trigger Property="IsReadOnly" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceMuted}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceMuted}"/>
+       <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- PasswordBox -->
+ <Style TargetType="PasswordBox">
+  <Setter Property="Background" Value="White"/>
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="BorderBrush" Value="{StaticResource InputBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="Padding" Value="10,7"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="PasswordBox">
+     <Border x:Name="Bd" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8">
+      <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                    Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputHoverBorder}"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputFocus}"/>
+       <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource SurfaceMuted}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Label -->
+ <Style TargetType="Label">
+  <Setter Property="Foreground" Value="#334155"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="Padding" Value="0,4,8,4"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+ </Style>
+
+ <!-- CheckBox -->
+ <Style TargetType="CheckBox">
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="CheckBox">
+     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+      <Border x:Name="Box" Width="17" Height="17" CornerRadius="4"
+              Background="White" BorderBrush="{StaticResource InputHoverBorder}" BorderThickness="1.3"
+              VerticalAlignment="Center" Margin="0,0,8,0">
+       <Path x:Name="Mark" Data="M 3.5,8.5 L 6.8,11.8 L 13,4.8"
+             Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round"
+             StrokeEndLineCap="Round" StrokeLineJoin="Round"
+             Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+             Width="12" Height="12" Stretch="Uniform"/>
+      </Border>
+      <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+     </StackPanel>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+      </Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+       <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+       <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Opacity" Value="0.5"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- ComboBox & ComboBoxItem -->
+ <Style TargetType="ComboBoxItem">
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="Padding" Value="11,8"/>
+  <Setter Property="Margin" Value="4,1.5"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ComboBoxItem">
+     <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+      <ContentPresenter/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsHighlighted" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource NeutralBg}"/>
+      </Trigger>
+      <Trigger Property="IsSelected" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoft}"/>
+       <Setter Property="Foreground" Value="{StaticResource AccentText}"/>
+       <Setter Property="FontWeight" Value="SemiBold"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style TargetType="ComboBox">
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="Background" Value="White"/>
+  <Setter Property="BorderBrush" Value="{StaticResource InputBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="Padding" Value="11,7"/>
+  <Setter Property="MinHeight" Value="36"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+  <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ComboBox">
+     <Grid>
+      <ToggleButton x:Name="Toggle" Focusable="False" ClickMode="Press"
+                    IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+       <ToggleButton.Template>
+        <ControlTemplate TargetType="ToggleButton">
+         <Border x:Name="Bd" Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                 BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                 BorderThickness="{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                 CornerRadius="8">
+          <Grid>
+           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="32"/>
+           </Grid.ColumnDefinitions>
+           <Path Grid.Column="1" Data="M 1,1 L 5,5 L 9,1"
+                 Stroke="{StaticResource TextMuted}" StrokeThickness="1.6"
+                 StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+           <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputHoverBorder}"/>
+          </Trigger>
+          <Trigger Property="IsChecked" Value="True">
+           <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource InputFocus}"/>
+           <Setter TargetName="Bd" Property="BorderThickness" Value="1.5"/>
+          </Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate>
+       </ToggleButton.Template>
+      </ToggleButton>
+      <ContentPresenter IsHitTestVisible="False"
+                        Content="{TemplateBinding SelectionBoxItem}"
+                        ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                        ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                        Margin="12,0,34,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+      <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
+             AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+       <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+               Margin="0,4,0,8" Background="White" BorderBrush="{StaticResource InputBorder}"
+               BorderThickness="1" CornerRadius="10" Padding="0,4"
+               Effect="{StaticResource PopupShadow}">
+        <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
+         <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+        </ScrollViewer>
+       </Border>
+      </Popup>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Opacity" Value="0.55"/>
+       <Setter Property="Cursor" Value="Arrow"/>
+      </Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True">
+       <Setter Property="BorderBrush" Value="{StaticResource InputFocus}"/>
+       <Setter Property="BorderThickness" Value="1.5"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- ListBox: CRITICAL! Root must be Border and its direct child 0 must be ScrollViewer for SelectionChecks.cs -->
+ <Style TargetType="ListBox">
+  <Setter Property="Background" Value="White"/>
+  <Setter Property="BorderBrush" Value="{StaticResource InputBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="Padding" Value="3"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+  <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ListBox">
+     <Border Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="8" Padding="{TemplateBinding Padding}">
+      <ScrollViewer Focusable="False" Padding="0">
+       <ItemsPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+      </ScrollViewer>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style TargetType="ListBoxItem">
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="Padding" Value="10,7"/>
+  <Setter Property="Margin" Value="2,1.5"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ListBoxItem">
+     <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+      <ContentPresenter/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource NeutralBg}"/>
+      </Trigger>
+      <Trigger Property="IsSelected" Value="True">
+       <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSoft}"/>
+       <Setter Property="Foreground" Value="{StaticResource AccentText}"/>
+       <Setter Property="FontWeight" Value="SemiBold"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False">
+       <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Expander -->
+ <Style TargetType="Expander">
+  <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+  <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+  <Setter Property="FontSize" Value="13.5"/>
+  <Setter Property="Background" Value="White"/>
+  <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="Padding" Value="14,10"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Expander">
+     <Border Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}"
+             CornerRadius="10">
+      <StackPanel>
+       <ToggleButton x:Name="HeaderSite" Focusable="False" Cursor="Hand"
+                     IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+        <ToggleButton.Template>
+         <ControlTemplate TargetType="ToggleButton">
+          <Border Background="Transparent" Padding="14,11">
+           <DockPanel>
+            <Path x:Name="Arrow" DockPanel.Dock="Right" Data="M 1,1 L 5,5 L 9,1"
+                  Stroke="{StaticResource TextMuted}" StrokeThickness="1.7"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <ContentPresenter Content="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}"
+                              VerticalAlignment="Center" TextElement.FontWeight="SemiBold"
+                              TextElement.Foreground="{StaticResource TextPrimary}"/>
+           </DockPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Arrow" Property="RenderTransformOrigin" Value="0.5,0.5"/>
+            <Setter TargetName="Arrow" Property="RenderTransform">
+             <Setter.Value><RotateTransform Angle="180"/></Setter.Value>
+            </Setter>
+           </Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </ToggleButton.Template>
+       </ToggleButton>
+       <Border x:Name="ExpandSite" Visibility="Collapsed"
+               BorderBrush="{StaticResource SidebarBorder}" BorderThickness="0,1,0,0"
+               Padding="14,12">
+        <ContentPresenter/>
+       </Border>
+      </StackPanel>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsExpanded" Value="True">
+       <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- ProgressBar -->
+ <Style TargetType="ProgressBar">
+  <Setter Property="Height" Value="7"/>
+  <Setter Property="Background" Value="#E2E8F0"/>
+  <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ProgressBar">
+     <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="4" Height="{TemplateBinding Height}">
+      <Grid x:Name="PART_Indicator" HorizontalAlignment="Left" ClipToBounds="True">
+       <Border Background="{TemplateBinding Foreground}" CornerRadius="4"/>
+      </Grid>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <!-- Slim Modern ScrollBar -->
+ <Style x:Key="SlimThumb" TargetType="Thumb">
+  <Setter Property="OverridesDefaultStyle" Value="True"/>
+  <Setter Property="IsTabStop" Value="False"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Thumb">
+     <Border x:Name="ThumbBd" Background="#CBD5E1" CornerRadius="4"/>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+       <Setter TargetName="ThumbBd" Property="Background" Value="#94A3B8"/>
+      </Trigger>
+      <Trigger Property="IsDragging" Value="True">
+       <Setter TargetName="ThumbBd" Property="Background" Value="#64748B"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+
+ <Style TargetType="ScrollBar">
+  <Setter Property="OverridesDefaultStyle" Value="True"/>
+  <Setter Property="Background" Value="Transparent"/>
+  <Setter Property="Width" Value="8"/>
+  <Setter Property="MinWidth" Value="8"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ScrollBar">
+     <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="1,2">
+      <Track.DecreaseRepeatButton>
+       <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+      </Track.DecreaseRepeatButton>
+      <Track.Thumb>
+       <Thumb Style="{StaticResource SlimThumb}"/>
+      </Track.Thumb>
+      <Track.IncreaseRepeatButton>
+       <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+      </Track.IncreaseRepeatButton>
+     </Track>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+  <Style.Triggers>
+   <Trigger Property="Orientation" Value="Horizontal">
+    <Setter Property="Width" Value="Auto"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="Height" Value="8"/>
+    <Setter Property="MinHeight" Value="8"/>
+    <Setter Property="Template">
+     <Setter.Value>
+      <ControlTemplate TargetType="ScrollBar">
+       <Track x:Name="PART_Track" IsDirectionReversed="False" Margin="2,1">
+        <Track.DecreaseRepeatButton>
+         <RepeatButton Command="ScrollBar.PageLeftCommand" Opacity="0" Focusable="False"/>
+        </Track.DecreaseRepeatButton>
+        <Track.Thumb>
+         <Thumb Style="{StaticResource SlimThumb}"/>
+        </Track.Thumb>
+        <Track.IncreaseRepeatButton>
+         <RepeatButton Command="ScrollBar.PageRightCommand" Opacity="0" Focusable="False"/>
+        </Track.IncreaseRepeatButton>
+       </Track>
+      </ControlTemplate>
+     </Setter.Value>
+    </Setter>
+   </Trigger>
+  </Style.Triggers>
+ </Style>
+
+</ResourceDictionary>

@@ -14,8 +14,8 @@ internal sealed class UpdatePanel : StackPanel
     readonly TextBox days = new() { Width = 55, MaxLength = 3 };
     readonly TextBox time = new() { Width = 75, MaxLength = 5 };
     readonly CheckBox sync = new() { Content = "规则更新后同步已授权的设备", Margin = new Thickness(0, 8, 0, 4) };
-    readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap };
-    readonly WrapPanel fields = new();
+    readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), LineHeight = 21, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)) };
+    readonly WrapPanel fields = new() { Margin = new Thickness(0, 2, 0, 4) };
     static readonly int[] Presets = [1, 3, 7, 30, 180];
     string? root;
     bool selecting;

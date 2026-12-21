@@ -19,7 +19,7 @@ try {
     }
     $props=([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup
     if($props.TreatWarningsAsErrors -ne 'true' -or $props.RuntimeIdentifier -ne 'win-x64' -or $props.NuGetAudit -ne 'true'){throw 'Platform or compiler policy'}
-    foreach($item in 'portable.txt','portable-live.txt','src/Desktop/Program.cs'){
+    foreach($item in 'packaging/portable.txt','packaging/portable-live.txt','src/Desktop/Program.cs'){
         if(!(Get-Content $item -Raw).Contains($props.Version)){throw 'Version mismatch'}
     }
     foreach($project in 'src/Core/Core.csproj','src/Desktop/Desktop.csproj','tests/Checks.csproj'){

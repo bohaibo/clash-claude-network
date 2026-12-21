@@ -9,13 +9,14 @@ namespace NetworkManager;
 
 internal sealed class SnapshotPicker : StackPanel
 {
-    readonly ListBox list = new() { MaxHeight = 180 };
-    readonly Button remove = new() { Content = "删除所选快照", IsEnabled = false };
+    readonly ListBox list = new() { MaxHeight = 200, Margin = new Thickness(0, 0, 0, 10) };
+    readonly Button remove = new() { Content = "删除所选快照", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
     SnapshotInfo? Selected => (list.SelectedItem as ListBoxItem)?.Tag as SnapshotInfo;
     public string RestoreId => Selected is { Valid: true } item ? item.Id : throw new InvalidDataException();
 
     public SnapshotPicker(Func<IReadOnlyList<SnapshotInfo>> read, Action<string, string> delete, Func<string, bool> confirm)
     {
+        if (Application.Current?.TryFindResource("DangerOutlineButton") is Style danger) remove.Style = danger;
         AutomationProperties.SetName(list, "可用快照");
         Children.Add(list);
         Children.Add(remove);

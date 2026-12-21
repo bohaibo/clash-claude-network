@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     int wakeCount;
     private readonly TaskCompletionSource activated = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly bool smoke;
+    private LiveWorkspace? liveWorkspace;
 
     internal MainWindow(LocalStore data, bool smoke)
     {
@@ -34,14 +35,15 @@ public partial class MainWindow : Window
         if (HostProtocol.Live && !smoke)
         {
             Title="网络配置中心";
-            BuildMode.Text="●  本机版";
-            BuildHeading.Text="配置和恢复请用右上角「本机操作」";
-            GroupOn.Content="在本机启用";
-            PolicyRead.Visibility=Visibility.Visible;
-            SoftwarePanel.Visibility=Visibility.Visible;
-            Loaded+=async (_,_)=>await CheckSoftware(false);
-            Machine.Visibility=Visibility.Visible;
-            Machine.Click+=(_,_)=>LiveActions.Show(this);
+            Width=1080;
+            Height=740;
+            MinWidth=880;
+            MinHeight=620;
+            PreviewShell.Visibility=Visibility.Collapsed;
+            liveWorkspace=new LiveWorkspace(this, data);
+            LiveHost.Content=liveWorkspace;
+            LiveHost.Visibility=Visibility.Visible;
+            return;
         }
         SetupDiagnostics();
         Scheduled.Checked+=ResetTrial;
@@ -278,7 +280,7 @@ public partial class MainWindow : Window
     }
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && Nav.SelectedIndex != 0)
+        if (liveWorkspace == null && e.Key == Key.Escape && Nav.SelectedIndex != 0)
         {
             if (Search.Text.Length > 0) Search.Clear();
             else Nav.SelectedIndex = 0;
@@ -328,7 +330,7 @@ public partial class MainWindow : Window
     private async void CheckNow(object sender, RoutedEventArgs args) => await RunInspection();
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (busy) { e.Cancel = true; Result.Text = "正在运行，请稍后关闭"; }
+        if (busy || liveWorkspace?.IsBusy == true) { e.Cancel = true; Result.Text = "正在运行，请稍后关闭"; }
         base.OnClosing(e);
     }
 
@@ -384,6 +386,7 @@ public partial class MainWindow : Window
         runningCheck = true;
         await SelectionForm.Verify(data,this);
         await DeviceWindow.Verify(this,data);
+        await LiveWorkspace.Verify(this,data);
         await VerifyScheduleForm();
         SnapshotPicker.Verify(data);
         for (int i = 1; i < Pages.Length; i++)

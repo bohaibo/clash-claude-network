@@ -105,6 +105,10 @@ internal static class Program
             data = new LocalStore(AppContext.BaseDirectory);
             if (args is ["--self-check"]) return Inspect(data).GetAwaiter().GetResult().Passed ? 0 : 1;
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/NetworkManager;component/Theme.xaml", UriKind.Relative)
+            });
             app.DispatcherUnhandledException += (_, e) =>
             {
                 if (smoke) data.Save("window-failure.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { Kind=e.Exception.GetType().Name, e.Exception.StackTrace }));

@@ -8,12 +8,12 @@ namespace NetworkManager;
 
 internal sealed class AcceptanceView : StackPanel
 {
-    readonly TextBlock state = new() { TextWrapping = TextWrapping.Wrap };
-    readonly TextBlock warning = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.DarkRed };
-    readonly Expander coverage = new() { Header = "历史验收范围", Visibility = Visibility.Collapsed };
-    readonly TextBlock stages = new() { TextWrapping = TextWrapping.Wrap };
-    readonly TextBlock loading = new() { Text = "正在读取配置、规则和验收记录…", Visibility = Visibility.Collapsed };
-    readonly Button refresh = new() { Content = "刷新验收状态", HorizontalAlignment = HorizontalAlignment.Left };
+    readonly TextBlock state = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, FontSize = 14.5 };
+    readonly TextBlock warning = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.DarkRed, Margin = new Thickness(0, 4, 0, 0) };
+    readonly Expander coverage = new() { Header = "历史验收范围", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 10, 0, 0) };
+    readonly TextBlock stages = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 21 };
+    readonly TextBlock loading = new() { Text = "正在读取配置、规则和验收记录…", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 6, 0, 0), Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B)) };
+    readonly Button refresh = new() { Content = "刷新验收状态", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
     readonly Func<Task<LocalState>> read;
     Task? flight;
     bool again;
@@ -22,6 +22,7 @@ internal sealed class AcceptanceView : StackPanel
     public AcceptanceView(Func<Task<LocalState>> read)
     {
         this.read = read;
+        if (Application.Current?.TryFindResource("SecondaryButton") is Style sec) refresh.Style = sec;
         Margin = new Thickness(0, 10, 0, 0);
         coverage.Content = stages;
         foreach (var child in new UIElement[] { state, warning, loading, refresh, coverage }) Children.Add(child);

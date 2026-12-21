@@ -15,9 +15,10 @@ internal sealed partial class DeviceWindow : Window
     readonly Sync sync;
     readonly LocalStore store;
     readonly Func<PrivateGroup[]> groups;
-    readonly StackPanel body = new() { Margin = new Thickness(20) }, local = new(), links = new(), advanced = new();
-    readonly Expander more = new() { Header = "进阶设置" };
-    readonly TextBlock notice = new() { TextWrapping = TextWrapping.Wrap }, instructions = new() { TextWrapping = TextWrapping.Wrap };
+    readonly StackPanel body = new() { Margin = new Thickness(24) }, local = new(), links = new(), advanced = new();
+    readonly Expander more = new() { Header = "进阶设置", Margin = new Thickness(0, 12, 0, 0) };
+    readonly TextBlock notice = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 21, Margin = new Thickness(0, 0, 0, 10), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)) },
+        instructions = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 20, Margin = new Thickness(0, 6, 0, 6), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x47, 0x55, 0x69)) };
     readonly TextBox address = new();
     readonly ComboBox choices = new();
     readonly CheckBox include = new() { Content = "同时加密上传本机直连分组" }, remember = new() { Content = "为此绑定保存密码" },
@@ -41,7 +42,10 @@ internal sealed partial class DeviceWindow : Window
     {
         Owner = owner; this.sync = sync; this.store = store; this.groups = groups;
         Title = "多设备同步与导出";
-        Width = 520; Height = Math.Min(700, SystemParameters.WorkArea.Height * .9);
+        Width = 540; Height = Math.Min(720, SystemParameters.WorkArea.Height * .9);
+        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0xF7, 0xFB));
+        FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI");
+        FontSize = 14;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         confirm = prompt => MessageBox.Show(this, prompt, Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;

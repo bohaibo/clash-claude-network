@@ -23,8 +23,28 @@ internal static class LiveActions
         12 => "按本机时间 HH:mm 定时更新规则",
         _ => "此操作无需额外参数"
     };
+    internal sealed record PendingAction(int Index, string Target, string Title, string Detail);
+    internal static PendingAction? InspectPending(string root)
+    {
+        try
+        {
+            var journal = new Journal(root);
+            if (journal.Pending("rules") is Guid rule)
+                return new(9, rule.ToString("N"), "上次规则更新尚未完成", "请先恢复规则事务，再继续其他配置或更新操作。");
+            if (journal.Pending("task") is Guid task)
+                return new(10, task.ToString("N"), "定时更新设置尚未恢复", "请先恢复上次中断的定时任务设置，再继续其他操作。");
+            var drill = new NetworkManager.Core.Diagnostics.Lab(new LocalStore(root)).Pending().FirstOrDefault();
+            if (drill != Guid.Empty)
+                return new(11, drill.ToString("N"), "上次网络演练待恢复", "检测到未完成恢复的故障演练记录，请先恢复本机网络状态。");
+            return null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return new(0, "", "恢复记录待核实", "无法确认未完成的事务记录，已暂停修改操作。请检查 .local 目录权限和日志。");
+        }
+    }
     // The worker checks the journal again under the operation lock.
-    static bool Available(Journal journal, int index, out string message, out string target)
+    internal static bool Available(Journal journal, int index, out string message, out string target)
     {
         message = ""; target = "";
         try
@@ -78,7 +98,7 @@ internal static class LiveActions
         action.Validate();
         return action;
     }
-    static async Task<int> Execute(int i, string first, string second, Func<string, bool> confirm, Selection? choice = null, string? revision = null, Window? owner = null, SelectionForm? form = null, JobDock? dock = null)
+    internal static async Task<int> Execute(int i, string first, string second, Func<string, bool> confirm, Selection? choice = null, string? revision = null, Window? owner = null, SelectionForm? form = null, JobDock? dock = null)
     {
         if (!HostProtocol.Live || Session.Elevated || i < 1 || i > Labels.Length) return 2;
         if (i is not (1 or 12) && second != "" || i is not (1 or 2 or 8 or 9 or 10 or 11 or 12) && first != "") return 2;
@@ -228,7 +248,9 @@ internal static class LiveActions
             Width = 560,
             MaxHeight = SystemParameters.WorkArea.Height * 0.94,
             SizeToContent = SizeToContent.Height,
-
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0xF7, 0xFB)),
+            FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI"),
+            FontSize = 14,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var list = new ComboBox { ItemsSource = Labels };

@@ -19,22 +19,36 @@ internal sealed class ApplyReview : Window
     {
         Owner = owner;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Width = 480;
+        Width = 520;
         SizeToContent = SizeToContent.Height;
         Title = "配置变更预览";
+        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0xF7, 0xFB));
+        FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI");
+        FontSize = 14;
         details.Text = description;
-        var panel = new StackPanel { Margin = new Thickness(22) };
+        details.LineHeight = 22;
+        var card = new Border
+        {
+            Background = System.Windows.Media.Brushes.White,
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE4, 0xEA, 0xF2)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(20, 16, 20, 16),
+            Child = details
+        };
+        var panel = new StackPanel { Margin = new Thickness(24) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        if (Application.Current?.TryFindResource("SecondaryButton") is Style sec) cancel.Style = sec;
         actions.Children.Add(cancel);
         actions.Children.Add(approve);
-        panel.Children.Add(details);
+        panel.Children.Add(card);
         if (impact != null && choice != null)
         {
-            panel.Children.Add(new TextBlock { Text = impact.Recovery, Margin = new Thickness(0, 10, 0, 8), TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock { Text = impact.Recovery, Margin = new Thickness(4, 14, 4, 8), TextWrapping = TextWrapping.Wrap, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x47, 0x55, 0x69)), FontSize = 13 });
             foreach (var group in impact.Compare(choice, DateTimeOffset.UtcNow).GroupBy(r => r.Status))
             {
-                var rows = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = string.Join("\n", group.Select(r => $"{r.Field}    {r.Before ?? "未知"} → {r.After}")) };
-                changes.Children.Add(new Expander { Header = $"{group.Key} · {group.Count()} 项", Content = rows, IsExpanded = false });
+                var rows = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 21, Text = string.Join("\n", group.Select(r => $"{r.Field}    {r.Before ?? "未知"} → {r.After}")) };
+                changes.Children.Add(new Expander { Header = $"{group.Key} · {group.Count()} 项", Content = rows, IsExpanded = false, Margin = new Thickness(0, 6, 0, 0) });
             }
             panel.Children.Add(changes);
         }

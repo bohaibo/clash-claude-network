@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-param([switch]$NoRestore,[switch]$TestsOnly,[switch]$CompareFrozen,[switch]$Live,[string]$ReleasePublicKey)
+param([switch]$NoRestore,[switch]$TestsOnly,[switch]$CompareFrozen,[switch]$Live,[string]$ReleasePublicKey,[switch]$KeepWork)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $local=Join-Path $PWD '.local'
@@ -9,6 +9,13 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
 $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='1'
 $env:DOTNET_NOLOGO='1'
+function Clear-DirectoryChildren([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        Get-ChildItem -LiteralPath $Path -Force | Remove-Item -Recurse -Force
+    }
+}
+Clear-DirectoryChildren (Join-Path $local 'builds')
+Clear-DirectoryChildren (Join-Path $local 'tests')
 $work=Join-Path $local ('builds/'+[guid]::NewGuid().ToString('N'))
 $pub=Join-Path $work 'publish'
 $stage=Join-Path $work 'portable'
@@ -69,11 +76,11 @@ $base="NetworkManager-$($props.Version)-win-x64"
 if (!$Live) { $base+='-preview' }
 $files=[ordered]@{
     'NetworkManager.exe'=Join-Path $pub 'NetworkManager.exe'
-    '使用说明.txt'=$(if ($Live) { 'portable-live.txt' } else { 'portable.txt' })
+    '使用说明.txt'=$(if ($Live) { 'packaging/portable-live.txt' } else { 'packaging/portable.txt' })
     'LICENSE.txt'='LICENSE'
-    'Runtime/YamlDotNet-LICENSE.txt'='YamlDotNet-LICENSE.txt'
+    'Runtime/YamlDotNet-LICENSE.txt'='packaging/YamlDotNet-LICENSE.txt'
     'Runtime/BouncyCastle-LICENSE.md'=Join-Path $env:NUGET_PACKAGES 'bouncycastle.cryptography/2.6.2/LICENSE.md'
-    'Runtime/Script-LICENSE.txt'='Script-LICENSE.txt'
+    'Runtime/Script-LICENSE.txt'='packaging/Script-LICENSE.txt'
     'Runtime/LICENSE.txt'=Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64\$runtime\LICENSE.TXT"
     'Runtime/THIRD-PARTY-NOTICES.txt'=Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64\$runtime\THIRD-PARTY-NOTICES.TXT"
     'Runtime/Desktop-LICENSE.txt'=Join-Path $env:NUGET_PACKAGES "microsoft.windowsdesktop.app.runtime.win-x64\$runtime\LICENSE"
@@ -144,8 +151,16 @@ if ($CompareFrozen -and !$Live) {
     & $python -I -B -X utf8 tests/phase7.py $work
     Confirm-BuildStep
 }
+Get-ChildItem -LiteralPath $release -File -Force | Remove-Item -Force
 Copy-Item -LiteralPath $archive -Destination $release
 "$((Get-FileHash $archive).Hash)  $base.zip" | Set-Content (Join-Path $release "$base.zip.sha256") -Encoding ascii
 Copy-Item -LiteralPath (Join-Path $test '.local/window.png') -Destination (Join-Path $release 'preview.png')
 Copy-Item -LiteralPath (Join-Path $work 'report.json') -Destination $release
+if (!$KeepWork -and !$CompareFrozen) {
+    Remove-Item -LiteralPath $work -Recurse -Force
+    Clear-DirectoryChildren (Join-Path $local 'tests')
+    foreach ($tmpJson in 'parity.json','mobile-comparison.json') {
+        Remove-Item -LiteralPath (Join-Path $local $tmpJson) -ErrorAction SilentlyContinue
+    }
+}
 $stats | ConvertTo-Json
