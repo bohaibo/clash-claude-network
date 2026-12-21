@@ -1,7 +1,2 @@
-* text=auto
-*.py text eol=lf
-*.js text eol=lf
-*.md text eol=lf
-*.ps1 text eol=crlf
-*.cmd text eol=crlf
-assets/webrtc-addon/* text eol=lf
+# The embedded offline bundle is byte-verified against bundle.json.
+src/Core/Integration/Addon/** -text

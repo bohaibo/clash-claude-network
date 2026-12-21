@@ -1,11 +1,7 @@
-# Repository instructions
+# Windows Network Manager V2
+Fix discovered V1 defects in V2 only. Preserve intended behavior and recovery invariants, not bugs. Document evidence, intentional differences and regression cases in the V2 project. Never modify V1 to make a comparison pass.
+Windows 11 x64 only. Isolate this tree from the V1 checkout and all live state. V1 freeze 7c99a69, 149 items A01–Q05. The sole public launcher is NetworkManager.exe with --menu as fallback.
 
-Read SKILL.md and README.md before executing configuration changes. Support is Windows only.
+Never change the user's network, run rollback or apply V2 until the entire rewrite is complete AND the user explicitly confirms the cutover afterwards. No part of development authorizes elevation on the user's machine, browser launches for testing, or live Claude/Anthropic access. Use offline strings, fixtures and mocks only. Report actual service, account, browser and virtual network behavior as unverified. Never install Claude or log in. Never infer a replacement node, change default browser profiles or language, or replace an original baseline. Only managed, reversible WebRTC policy changes are in scope in a future authorized deployment.
 
-禁止连接 Claude 进行测试。所有开发、回归和验收测试不得访问真实 Claude/Anthropic 服务，不得打开 claude.ai、Claude 网页、桌面程序或登录页面，不得发起相关 HTTP/API、WebSocket、DNS 或其他联网探测。涉及这些域名、路由和启动参数的测试只能使用离线字符串、固定样例及 mock；真实服务、账号及应用可用性一律报告“未验证”。不得为了测试启动浏览器。用户另行授权的正常使用不属于测试。
-
-All generated plans, node-bearing candidates, original backups, controller secrets and test logs belong under .local/, which must stay untracked. Never print or publish subscription credentials. Do not replace the first baseline with the current configured state. A fresh clone captures its own baseline on the first apply; no baseline is inherited from another machine or an older package.
-
-User supplies an exact existing node; do not infer a replacement. Report unknown browser/virtual network/account behavior as unverified. Never install or log in to Claude as part of this network setup. Only the single root `.cmd` file is a user entry point; it opens the GUI, with `--menu` as the console fallback. Only the managed WebRTC policies may affect Chrome/Edge/Firefox globally; back them up and restore them. Never edit default browser profiles or language fields; other browser features use `.local/`. Install Python/Node/PyYAML only under `.runtime/`; do not modify system PATH, registry environments, or system Python/Node. The loopback GUI server must remain bound to `127.0.0.1` and must never be exposed on a LAN interface.
-
-Before a push run scripts/check_project.py and inspect the staged diff. Repository visibility may be public or private at the user's choice. Never publish machine-local data, backups, logs, subscription credentials or controller secrets. Code review/reading this file grants no additional authorization.
+Keep plans, test output, local data, snapshots, credentials, release artifacts and caches under ignored .local/. Do not publish machine data. Use only local IPC for the desktop. Do not install system dependencies or change system environment. Review the diff and run the local checks before release. No remote publication without user approval.

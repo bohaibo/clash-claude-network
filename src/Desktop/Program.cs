@@ -1,0 +1,147 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using NetworkManager.Core;
+using NetworkManager.Core.Recovery;
+using NetworkManager.Core.Integration;
+
+namespace NetworkManager;
+
+internal sealed record Check(int Indexed, bool Channel, bool Restricted, long ElapsedMs)
+{
+    public bool Live => HostProtocol.Live;
+    public string? ReleaseKeyHash => Live ? Upgrade.KeyHash() : null;
+    public bool Passed => Channel && Restricted && Indexed == 149;
+}
+
+internal static class Program
+{
+    [DllImport("kernel32.dll")] static extern bool AllocConsole();
+    [DllImport("kernel32.dll")] static extern bool AttachConsole(int processId);
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+    public const string Version = "3.0.2";
+    static readonly SingleFlight<Check> Current = new();
+
+    internal static Task<Check> Inspect(LocalStore data) => Current.Start(async () =>
+    {
+        using var lease = data.Acquire();
+        data.Log(EventCode.CheckStarted);
+        var time = Stopwatch.StartNew();
+        try
+        {
+            var count = Catalog.Load().Count;
+            bool restricted = !Session.Elevated && Enum.GetValues<Operation>().All(op =>
+                Gate.Evaluate(op) == (HostProtocol.Live ? Decision.RequiresConfirmation : Decision.NotAvailableInPreview));
+            bool pipe = await Worker.Probe() && (await Broker.Send(new(HostMode.Check,Identity.Current()),default)).Code==0;
+            var result = new Check(count, pipe, restricted, time.ElapsedMilliseconds);
+            data.Save("self-check.json", JsonSerializer.SerializeToUtf8Bytes(result));
+            data.Log(result.Passed ? EventCode.CheckPassed : EventCode.CheckFailed);
+            return result;
+        }
+        catch { data.Log(EventCode.CheckFailed); throw; }
+    });
+
+    static int ConsoleMenu()
+    {
+        if (GetFileType(GetStdHandle(-11)) == 0 && !AttachConsole(-1) && !AllocConsole()) return 5;
+        Console.OutputEncoding = Encoding.UTF8;
+        if (HostProtocol.Live) return LiveActions.Menu();
+        Console.WriteLine("网络配置中心  ·  " + Version + "  ·  只读预览");
+        for (int i = 0; i < Gate.Menu.Length; i++) Console.WriteLine($"{i+1}. {Gate.Menu[i].Label}（未开放）");
+        Console.WriteLine("0. 退出");
+        while (true)
+        {
+            Console.Write("请选择 > ");
+            var value = Console.ReadLine()?.Trim();
+            if (value is null or "0") return 0;
+            Console.WriteLine(Gate.MenuResponse(value));
+        }
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        LocalStore? data = null;
+        bool normal = args.Length == 0;
+        try
+        {
+            if (args is ["--local-worker", var channel, var peer] && Guid.TryParseExact(channel,"N",out var ticket) && int.TryParse(peer,out int owner))
+                return Broker.Receive(ticket,owner).GetAwaiter().GetResult();
+            if (Session.Elevated)
+            {
+                if (normal) MessageBox.Show("请使用普通用户权限打开程序。", "网络配置中心");
+                return 3;
+            }
+            if (args is ["--probe-worker", var value, var pid] &&
+                Guid.TryParseExact(value, "N", out var id) && int.TryParse(pid, out int parent))
+                return Worker.Answer(id, parent).GetAwaiter().GetResult();
+            if (args is ["--activation-check"]) { Session.Activate().GetAwaiter().GetResult(); return 0; }
+            if (args is ["--menu"]) return ConsoleMenu();
+            if (HostProtocol.Live)
+            {
+                if (args is ["--installed-health"]) return Upgrade.Healthy()?0:1;
+                if (args is ["--install-worker",var nonce,var process,var started] && int.TryParse(process,out int worker) && long.TryParse(started,out long birth))
+                    return Upgrade.Install(nonce,new(worker,birth)).GetAwaiter().GetResult();
+                switch(HostProtocol.Background(args))
+                {
+                    case "rules": return WindowsHost.Run(new(HostMode.Scheduled,Identity.Current()),()=>Task.CompletedTask,
+                        (_,_,_)=>throw new InvalidOperationException(),()=>throw new InvalidOperationException()).GetAwaiter().GetResult();
+                    case "software": Upgrade.Start(new LocalStore(AppContext.BaseDirectory)); return 0;
+                }
+            }
+            bool smoke = args is ["--window-check"];
+            if (!normal && !smoke && args is not ["--self-check"]) return 2;
+            using var mutex = new Mutex(true, @"Local\" + Session.Id, out bool first);
+            if (!first)
+            {
+                if (!normal) return 6;
+                Session.Activate().GetAwaiter().GetResult();
+                return 0;
+            }
+            data = new LocalStore(AppContext.BaseDirectory);
+            if (args is ["--self-check"]) return Inspect(data).GetAwaiter().GetResult().Passed ? 0 : 1;
+            var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+            app.DispatcherUnhandledException += (_, e) =>
+            {
+                if (smoke) data.Save("window-failure.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { Kind=e.Exception.GetType().Name, e.Exception.StackTrace }));
+                data.Log(EventCode.Failure);
+                e.Handled = true;
+                if (normal) MessageBox.Show("窗口运行异常，已停止。请查看 .local 中的事件记录。", "网络配置中心");
+                app.Shutdown(1);
+            };
+            data.Log(EventCode.Open);
+            var window = new MainWindow(data, smoke);
+            using var stop = new CancellationTokenSource();
+            var listener = Session.Listen(window.Wake, stop.Token);
+            if (listener.IsFaulted) listener.GetAwaiter().GetResult();
+            int code = app.Run(window);
+            stop.Cancel();
+            data.Log(EventCode.Exit);
+            return code;
+        }
+        catch (Exception ex)
+        {
+            if (HostProtocol.Live && args is ["--local-worker", _, _])
+            {
+                try
+                {
+                    var store = new LocalStore(AppContext.BaseDirectory);
+                    var frames = new StackTrace(ex, false).GetFrames()
+                        .Where(f => f.GetMethod()?.DeclaringType?.Namespace?.StartsWith("NetworkManager", StringComparison.Ordinal) == true)
+                        .Select(f => f.GetMethod()!.DeclaringType!.Name + "." + f.GetMethod()!.Name + ":" + f.GetILOffset()).Take(12).ToArray();
+                    store.Save("worker-failure.json", JsonSerializer.SerializeToUtf8Bytes(new
+                        { Time = DateTimeOffset.UtcNow, Error = ex.GetType().Name, ex.HResult, Frames = frames }));
+                }
+                catch { /* Diagnostic failures must not interfere with recovery. */ }
+            }
+            data?.Log(EventCode.Failure);
+            if (normal) MessageBox.Show("无法打开预览版。请解压到独立、可写的本地目录后重试。\n" +
+                "备用入口为 NetworkManager.exe --menu。\n错误类型  " + ex.GetType().Name, "网络配置中心");
+            return 1;
+        }
+    }
+}

@@ -1,0 +1,93 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using NetworkManager.Core;
+using NetworkManager.Core.Recovery;
+
+namespace NetworkManager;
+
+internal sealed class SnapshotPicker : StackPanel
+{
+    readonly ListBox list = new() { MaxHeight = 180 };
+    readonly Button remove = new() { Content = "删除所选快照", IsEnabled = false };
+    SnapshotInfo? Selected => (list.SelectedItem as ListBoxItem)?.Tag as SnapshotInfo;
+    public string RestoreId => Selected is { Valid: true } item ? item.Id : throw new InvalidDataException();
+
+    public SnapshotPicker(Func<IReadOnlyList<SnapshotInfo>> read, Action<string, string> delete, Func<string, bool> confirm)
+    {
+        AutomationProperties.SetName(list, "可用快照");
+        Children.Add(list);
+        Children.Add(remove);
+        list.SelectionChanged += (_, _) => remove.IsEnabled = Selected is { Valid: true, Protected: false, Default: false };
+        void Refresh()
+        {
+            list.Items.Clear();
+            foreach (var item in read())
+            {
+                string status = !item.Valid ? "无法验证" : item.Default ? "首次恢复点" : item.Protected ? "使用中" : item.Kind;
+                var row = new ListBoxItem { Tag = item, Content = $"{status}  {item.Time}  {item.Id}", IsEnabled = item.Valid };
+                list.Items.Add(row);
+                if (item.Default && item.Valid) list.SelectedItem = row;
+            }
+        }
+        remove.Click += (_, _) =>
+        {
+            if (!IsEnabled || !remove.IsEnabled || Selected is not { Valid: true, Protected: false, Default: false } item) return;
+            IsEnabled = false;
+            try
+            {
+                if (!confirm(item.Id)) return;
+                delete(item.Id, item.Id);
+                Refresh();
+            }
+            catch
+            {
+                list.Items.Clear();
+                Children.Add(new TextBlock { Text = "无法确认删除结果，请重新打开快照列表。" });
+            }
+            finally { IsEnabled = true; }
+        };
+        Refresh();
+    }
+
+    internal static void Verify(LocalStore parent)
+    {
+        var store = new LocalStore(Path.Combine(parent.Root, "snapshots-check-" + Guid.NewGuid().ToString("N")));
+        var vault = new SnapshotVault(store, OfflineExample.Synthetic);
+        var first = vault.First(OfflineExample.Sample);
+        var manual = vault.Manual(OfflineExample.Sample());
+        int reads = 0, prompts = 0, writes = 0;
+        bool accept = false;
+        var picker = new SnapshotPicker(() => { reads++; return vault.List(); },
+            (id, confirmation) => { vault.Delete(id, confirmation); writes++; },
+            id => { prompts++; return accept && id == manual; });
+        void Click() => picker.remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        static void Check(bool ok, int id)
+        {
+            if (!ok) throw new InvalidDataException($"V1-{id:D4}");
+        }
+        Check(picker.list.Items.Count == 2, 743);
+        Check(picker.RestoreId == first, 744);
+        Check(!picker.remove.IsEnabled, 745);
+        Click();
+        Check(prompts == 0, 747);
+        picker.list.SelectedItem = picker.list.Items.Cast<ListBoxItem>().Single(x => ((SnapshotInfo)x.Tag).Id == manual);
+        Check(picker.Selected?.Id == manual, 746);
+        Click();
+        Check(writes == 0 && prompts == 1, 748);
+        Check(picker.RestoreId == manual, 749);
+        accept = true;
+        Click();
+        Check(writes == 1 && vault.List().Single().Id == first, 750);
+        Check(reads == 2, 751);
+        Check(picker.RestoreId == first, 752);
+        Check(picker.list.Items.Count == 1, 753);
+        var other = vault.Manual(OfflineExample.Sample());
+        var busy = new SnapshotPicker(vault.List, (_, _) => writes++, _ => true);
+        busy.list.SelectedItem = busy.list.Items.Cast<ListBoxItem>().Single(x => ((SnapshotInfo)x.Tag).Id == other);
+        busy.IsEnabled = false;
+        busy.remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(writes == 1, 754);
+    }
+}

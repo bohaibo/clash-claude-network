@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><AssemblyName>NetworkManager.Core</AssemblyName></PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="Checks" /></ItemGroup>
+  <PropertyGroup Condition="'$(NetworkManagerLive)' == 'true'">
+    <DefineConstants>$(DefineConstants);NETWORK_MANAGER_LIVE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NetworkManagerLive)' == 'true'">
+    <EmbeddedResource Include="$(ReleasePublicKey)" LogicalName="ReleaseKey" />
+  </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Features.json" LogicalName="Features" /></ItemGroup>
+  <ItemGroup><PackageReference Include="YamlDotNet" Version="16.3.0" /></ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
+    <PackageReference Include="Jint" Version="4.4.2" />
+    <EmbeddedResource Include="Configuration/Assets/*" LogicalName="Config.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Integration/Native/*" LogicalName="Native.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Integration/Addon/*" LogicalName="Addon.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

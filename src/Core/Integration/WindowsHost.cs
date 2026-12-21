@@ -1,0 +1,416 @@
+using System.Security.Principal;
+using System.Text.Json;
+using NetworkManager.Core.Configuration;
+using NetworkManager.Core.Diagnostics;
+using NetworkManager.Core.Maintenance;
+using NetworkManager.Core.Recovery;
+using static NetworkManager.Core.Configuration.Model;
+
+namespace NetworkManager.Core.Integration;
+
+public sealed record SavedSelection(string Id, Selection Value, GistLink? Source)
+{
+    public string Label => (Value.Name == "" ? Value.Exit?.Node : Value.Name) + "  ·  " + Id;
+    public override string ToString() => Label;
+}
+public sealed record SourceChoices(Subscription[] Sources, string Revision, SavedSelection[] Saved);
+public static class WindowsHost
+{
+    static Owner OwnerOf(string root)
+    {
+        using var user = WindowsIdentity.GetCurrent();
+        return new(Environment.MachineName, user.User!.Value, root);
+    }
+    static EnvironmentView Client() => WindowsClient.Discover(WindowsClient.DefaultRoot, CoreService.Running);
+    static string Tool(string name) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), name);
+    static string? Optional(string name) => File.Exists(Tool(name)) ? Tool(name) : null;
+    static void Restart(ImageId core)
+    {
+        using var pin = core.Pin();
+        Need(Client().Core == core);
+        CoreService.Change(false, TimeSpan.FromSeconds(15));
+        CoreService.Change(true, TimeSpan.FromSeconds(30));
+    }
+    static WindowsRestore Restore(LocalStore store, EnvironmentView view, TaskSettings settings) =>
+        new(store, view, settings.RemoveForRestore, Restart);
+
+    public static void SaveSchedule(Schedule schedule)
+    {
+        Need(HostProtocol.Live);
+        using var user = WindowsIdentity.GetCurrent();
+        Need(!new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
+        var store = new LocalStore(AppContext.BaseDirectory);
+        using var held = Lock(store.Root);
+        var settings = new TaskSettings(store.Root, user.User!.Value, Environment.ProcessPath!, new WindowsTasks());
+        if (schedule.Checked().Mode == "manual") settings.Disable();
+        else settings.Save(schedule);
+    }
+    static DeviceSource Device(EnvironmentView view, RuleFiles files)
+    {
+        var inventory = files.Capture();
+        var active = inventory.Profiles.Single(p => p.Id == inventory.Active);
+        GeoData? geo = null;
+        try
+        {
+            geo = GeoData.Decode(File.ReadAllBytes(Files.Child(view.Root, "geosite.dat")), File.ReadAllBytes(Files.Child(view.Root, "geoip.dat")));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { /* Android needs no GeoData. */ }
+        return DeviceSource.FromPlan(view.Root, active.Id, active.Request, geo, true);
+    }
+    static WindowsTarget ManagedTarget(LocalStore store, EnvironmentView view)
+    {
+        var plan = Files.Read(Files.Child(store.Root, "plan.json"));
+        Need(view.Running && plan["locally_verified"]?.GetValue<bool>() == true);
+        return new WindowsTarget(store, view, plan.Str("region"), (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException());
+    }
+    public static BypassService Groups()
+    {
+        Need(HostProtocol.Live);
+        var store = new LocalStore(AppContext.BaseDirectory);
+        return Files.Exists(Files.Child(store.Root, "plan.json"))
+            ? ManagedTarget(store, Client()).Bypass(() => new())
+            : new BypassService(store.Root);
+    }
+    public static BrowserStatus[] BrowserRecords()
+    {
+        Need(HostProtocol.Live);
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Need(Path.IsPathFullyQualified(root));
+        return BrowserPolicy.Inspect(new MachinePolicies(), new LocalStore(AppContext.BaseDirectory),
+            Path.Combine(root, @"Google\Chrome\User Data"), Path.Combine(root, @"Microsoft\Edge\User Data"));
+    }
+    public static LocalState ReadAcceptance()
+    {
+        Need(HostProtocol.Live);
+        string root = new LocalStore(AppContext.BaseDirectory).Root;
+        var journal = new Journal(root);
+        using var held = journal.Enter();
+        journal.Available();
+        string path = Files.Child(root, "plan.json");
+        if (!Files.Exists(path)) return new(false, false, DateTimeOffset.UtcNow, null, "", false, [], new(), null);
+        var plan = Files.Read(path);
+        Need(plan["locally_verified"]?.GetValue<bool>() == true);
+        var applied = DateTimeOffset.ParseExact(plan.Str("configured_at"), "O", System.Globalization.CultureInfo.InvariantCulture);
+        var revision = WindowsAudit.CurrentRevision(root, WindowsClient.DefaultRoot);
+        var last = Files.Exists(Files.Child(root, "verification.json")) ? new Evidence(root).Latest() : null;
+        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], new(), last);
+    }
+    public static void RecordImport(string uid, GistLink link)
+    {
+        Need(HostProtocol.Live);
+        string root = new LocalStore(AppContext.BaseDirectory).Root;
+        var journal = new Journal(root);
+        using var held = journal.Enter();
+        journal.Available();
+        var links = ProfileRegistry.Load(root, new()).Links;
+        Need(links.Any(l => l.Uid == uid && l.Choice.Imported != null));
+        new ImportSources(root).Record(uid, link, links.Select(l => l.Uid).ToHashSet());
+    }
+    public static Sync Devices()
+    {
+        Need(HostProtocol.Live);
+        var store = new LocalStore(AppContext.BaseDirectory);
+        DeviceSource Current()
+        {
+            new Journal(store.Root).Available();
+            var view = Client();
+            var target = ManagedTarget(store, view);
+            var client = new WindowsRuleFiles(target, () => ProfileRegistry.Load(store.Root, new()));
+            return Device(view, new RuleFiles(store.Root, client));
+        }
+        return new Sync(store.Root, new Remote(new GithubCli(Tool(@"GitHub CLI\gh.exe"))), Current);
+    }
+    // Read-only binding inventory. Inaccessible or empty output is never evidence of disabled IPv6.
+    static bool? ReadBindings()
+    {
+        Need(HostProtocol.Live);
+        try
+        {
+            const string script = """
+                $ErrorActionPreference='Stop'
+                $rows=@(Get-NetAdapterBinding -IncludeHidden -AllBindings -ComponentID ms_tcpip6)
+                if(!$rows.Count -or @($rows | Where-Object { $_.Enabled -isnot [bool] }).Count){exit 2}
+                if(@($rows | Where-Object Enabled).Count){exit 11}
+                exit 10
+                """;
+            var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                WorkingDirectory = Environment.SystemDirectory,
+                ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", script }
+            };
+            info.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules");
+            using var child = System.Diagnostics.Process.Start(info)!;
+            if (!child.WaitForExit(5000)) { child.Kill(true); return null; }
+            return child.ExitCode switch { 10 => false, 11 => true, _ => null };
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+    public static ApplyImpact ReviewApply(string expected)
+    {
+        var image = ReadSources();
+        Need(image.Revision == expected, "配置已变化，请重新选择");
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        bool? Proxy(string file)
+        {
+            try
+            {
+                var path = Files.Child(home, file);
+                return ApplyImpact.AppProxy(file, Files.Exists(path) ? LocalFile.Read(path, 4 * 1024 * 1024) : null);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { return null; }
+        }
+        var store = new LocalStore(AppContext.BaseDirectory);
+        var baseline = new SnapshotVault(store, OwnerOf(WindowsClient.DefaultRoot)).Default();
+        var config = image.Effective;
+        var bindings = ReadBindings();
+        return new(ApplyImpact.FixedNode(config), config.Obj("tun")["enable"]?.GetValue<bool>(),
+            Proxy(".gitconfig"), Proxy(".npmrc"), TimeZoneInfo.Local.Id, baseline, expected, DateTimeOffset.UtcNow, bindings);
+    }
+    public static SourceChoices Choices()
+    {
+        var image = ReadSources();
+        string root = new LocalStore(AppContext.BaseDirectory).Root;
+        var saved = new List<SavedSelection>();
+        if (Files.Exists(Files.Child(root, "plan.json")))
+        {
+            var origins = new ImportSources(root);
+            foreach (var link in ProfileRegistry.Load(root, new()).Links)
+            {
+                if (!image.Linked(link)) continue;
+                GistLink? origin = null;
+                if (link.Choice.Imported != null)
+                {
+                    try { origin = origins.Saved(link.Uid); }
+                    catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException) { }
+                }
+                saved.Add(new(link.Uid, link.Choice, origin));
+            }
+        }
+        return new(image.Sources(listing: true), image.Revision, saved.ToArray());
+    }
+    public static ClientImage ReadSources()
+    {
+        Need(HostProtocol.Live);
+        return new ClientImage(WindowsClient.ReadFiles(WindowsClient.DefaultRoot));
+    }
+    public static IReadOnlyList<SnapshotInfo> Snapshots()
+    {
+        Need(HostProtocol.Live);
+        var store = new LocalStore(AppContext.BaseDirectory);
+        using var held = Lock(store.Root);
+        return new SnapshotVault(store, OwnerOf(WindowsClient.DefaultRoot)).List();
+    }
+    public static void DeleteSnapshot(string id, string confirmation)
+    {
+        Need(HostProtocol.Live);
+        var store = new LocalStore(AppContext.BaseDirectory);
+        using var held = Lock(store.Root);
+        new SnapshotVault(store, OwnerOf(WindowsClient.DefaultRoot)).Delete(id, confirmation);
+    }
+    public static string ReviewRestore(string snapshot)
+    {
+        Need(HostProtocol.Live);
+        var store = new LocalStore(AppContext.BaseDirectory);
+        var view = Client();
+        var owner = OwnerOf(view.Root);
+        var pending = Files.Child(store.Root, "restore-pending.json");
+        var vault = new SnapshotVault(store, owner);
+        if (Files.Exists(pending))
+        {
+            var state = Files.Read(pending);
+            Need(state.Str("snapshot") == vault.DirectoryOf(snapshot));
+            return state.Str("checkpoint");
+        }
+        var settings = new TaskSettings(store.Root, owner.Sid, Environment.ProcessPath!, new WindowsTasks());
+        return vault.Inspect(snapshot, Restore(store, view, settings)).Approval;
+    }
+
+    public static async Task<int> Run(HostMessage msg, Func<Task> ready,
+        Func<HostMode, Guid, CancellationToken, Task<Identity>> launch, Func<Task<bool>> stopParent)
+    {
+        Need(HostProtocol.Live && msg.Mode is not (HostMode.Check or HostMode.Update));
+        var store = new LocalStore(AppContext.BaseDirectory);
+        string root = store.Root;
+        var owner = OwnerOf(WindowsClient.DefaultRoot);
+        using var user = WindowsIdentity.GetCurrent();
+        Need(msg.NeedsAdmin() == new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
+        var settings = new TaskSettings(root, owner.Sid, Environment.ProcessPath!, new WindowsTasks());
+        if (msg.Mode == HostMode.Scheduled)
+        {
+            var wanted = Schedule.Load(root);
+            if (wanted.Mode != "scheduled" || !settings.Matches(wanted)) return 2;
+        }
+        if (msg.Mode == HostMode.Operation) await ready();
+        if (msg.Action?.Action == Operation.RecoverSettings)
+        {
+            using var locked = Lock(root);
+            var taskId = Guid.ParseExact(msg.Action.Target!, "N");
+            var journal = new Journal(root);
+            journal.BeforeSettingsRecovery(taskId);
+            settings.Recover(taskId);
+            return 0;
+        }
+        var view = Client();
+        Need(view.Running && view.Admin == msg.NeedsAdmin());
+        var plan = Files.Child(root, "plan.json");
+        bool usePlan = msg.Action?.Action is Operation.Reconfigure or Operation.Supplement or Operation.Verify or Operation.Audit or Operation.UpdateRules || msg.Mode == HostMode.Scheduled;
+        string region = usePlan ? Files.Read(plan).Str("region") : "SG";
+        int? loopback = null;
+        if (msg.Mode == HostMode.Scheduled || msg.Action?.Action is Operation.Apply or Operation.UpdateRules)
+        {
+            var current = new ClientImage(new WindowsClient(view.Root, store, view.Core).Read());
+            if (current.Effective["mixed-port"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<int>(out var port) && port is > 0 and <= 65535)
+                loopback = port;
+        }
+        var http = new Downloads(loopback);
+        var args = new OperationInputs(Approval: msg.Approval);
+        if (msg.Action?.Action == Operation.Apply)
+        {
+            var image = new ClientImage(new WindowsClient(view.Root, store, view.Core).Read());
+            msg.CheckRevision(image.Revision);
+            var uid = Files.Leaf(msg.Uid!);
+            using var reservation = Lock(root);
+            new Journal(root).Available();
+            var probe = new Request(msg.Choice!, image.Sources(msg.Choice!), new([], [], [], []), image.Effective, image.Previous(uid));
+            _ = Topology.Resolve(probe);
+            _ = LanCache.Read(view.Root, probe);
+            var rules = await Bundle.Fetch(http.Rules, default);
+            var request = probe with { Rules = rules.Lists };
+            region = Topology.Resolve(request).RegionHint;
+            args = new(request, uid);
+        }
+        var target = new WindowsTarget(store, view, region, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException());
+        var client = new WindowsRuleFiles(target, () => ProfileRegistry.Load(root, new()));
+        var files = new RuleFiles(root, client);
+        ProfileInput Active()
+        {
+            var inventory = files.Capture();
+            return inventory.Profiles.Single(p => p.Id == inventory.Active);
+        }
+        DeviceSource Current() => Device(view, files);
+        var sync = new Sync(root, new Remote(new GithubCli(Tool(@"GitHub CLI\gh.exe"))), Current);
+        if (msg.Mode == HostMode.Scheduled)
+        {
+            using var held = Lock(root);
+            return await new MaintenanceWorker(root, settings, client, http, sync).Scheduled(default);
+        }
+        var vault = new Lazy<SnapshotVault>(() => new(store, owner));
+        var restore = Restore(store, view, settings);
+        var rescue = new Rescue(target, restore, vault);
+        if (msg.Mode is HostMode.Firewall or HostMode.Reconfigure)
+        {
+            var token = msg.Token!.Value;
+            var outer = Files.Child(root, "guard-active.json");
+            var guard = Files.Read(outer);
+            var watcher = vault.Value;
+            string path = outer;
+            if (guard.Str("token") != token.ToString("N"))
+            {
+                Need(msg.Mode == HostMode.Firewall && guard.Str("kind") == "Reconfigure");
+                watcher = watcher.ObserveNested(Guid.ParseExact(guard.Str("token"), "N"));
+                path = Files.Child(root, "nested-firewall.json");
+                guard = Files.Read(path);
+            }
+            Need(guard.Str("kind") == msg.Mode.ToString() && guard.Str("token") == token.ToString("N") &&
+                guard["Pid"]!.GetValue<int>() == msg.Parent.Pid && guard["Birth"]!.GetValue<long>() == msg.Parent.Birth &&
+                guard.Str("phase") == "preparing" && msg.Parent.Alive());
+            await ready();
+            while (msg.Parent.Alive())
+            {
+                await Task.Delay(100);
+                if (!Files.Exists(path)) return 0;
+                guard = Files.Read(path);
+                if (guard.Str("token") != token.ToString("N")) return 0;
+                if (guard.Str("phase") is not ("preparing" or "armed")) break;
+                if (!SnapshotVault.Expired(guard, Environment.TickCount64)) continue;
+                Need(await stopParent());
+                break;
+            }
+            if (msg.Mode == HostMode.Reconfigure)
+            {
+                var nested = Files.Child(root, "nested-firewall.json");
+                if (!SpinWait.SpinUntil(() => !Files.Exists(nested), TimeSpan.FromSeconds(130))) return 8;
+            }
+            return await watcher.Watch(token, rescue) == Verdict.RetryRequired ? 8 : 0;
+        }
+        Request? selected = null;
+        if (msg.Action?.Action == Operation.Reconfigure)
+        {
+            var active = Active();
+            selected = active.Request;
+            var saved = Files.Read(plan);
+            args = new(Reconfigure: new(vault.Value.Default()!, saved.Str("node"), active.Id, region, saved.Str("configuration_id")));
+        }
+        var ports = new WorkerDependencies(
+            async (id, ct) => Need((await launch(HostMode.Firewall, id, ct)).Alive()),
+            fault => launch(HostMode.Drill, fault.Id, default).GetAwaiter().GetResult(),
+            async (id, ct) => (await launch(HostMode.Reconfigure, id, ct)).Alive(),
+            id =>
+            {
+                var guard = Files.Read(Files.Child(root, "guard-active.json"));
+                var current = Identity.Current();
+                Need(guard.Str("token") == id.ToString("N") && guard["Pid"]!.GetValue<int>() == current.Pid &&
+                    guard["Birth"]!.GetValue<long>() == current.Birth);
+                return Task.CompletedTask; // Stages run inside this worker. Reconfigure waits for the active task.
+            }, rescue, _ => selected!, Restart, () => new(), http, sync,
+            Optional(@"Git\cmd\git.exe"), Optional(@"nodejs\node.exe"), Optional(@"nodejs\node_modules\npm\bin\npm-cli.js"));
+        var operations = new WindowsOperations(store, owner, view, region, ports);
+        if (msg.Mode == HostMode.Drill)
+        {
+            var id = msg.Token!.Value;
+            var request = new ActionRequest(Operation.RecoverDrill, "RECOVER-DRILL", id.ToString("N"));
+            await operations.Execute(request, new(), default, async drill =>
+            {
+                await ready();
+                var who = Files.Child(root, "tun-drills/" + id.ToString("N") + "/watch-owner.json");
+                Need(SpinWait.SpinUntil(() => Files.Exists(who), TimeSpan.FromSeconds(10)) &&
+                    Files.Read(who).Deserialize<Identity>() == Identity.Current());
+                return await drill.Supervise(id, msg.Parent.Alive, stopParent, TimeProvider.System);
+            });
+            return 0;
+        }
+        var result = await operations.Execute(msg.Action!, args, default);
+        if (result.Publication is { } publication)
+        {
+            if (publication.FirewallOnly) return 10;
+            if (publication.NeedsRecovery) return publication.Committed ? 12 : 11;
+            if (publication.Committed && !publication.ClientRestored) return 13;
+        }
+        if (msg.Action!.Action == Operation.UpdateRules && result.Reference != null) return 9;
+        return !result.Completed ? 1 : result.Accepted == false ? 4 : result.Synced == false ? 6 : 0;
+    }
+    static FileStream Lock(string root) => new(Files.Child(root, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    sealed class Rescue(WindowsTarget client, WindowsRestore restore, Lazy<SnapshotVault> vault) : IRescue
+    {
+        public bool Run(RescueAction action, Verified original, TimeSpan limit)
+        {
+            try
+            {
+                switch (action)
+                {
+                    case RescueAction.FirewallOnly:
+                    case RescueAction.EmergencyFirewall: return client.Run(RescueAction.FirewallOnly, original, limit);
+                    case RescueAction.Restore: return vault.Value.RescueOriginal(original, restore);
+                    case RescueAction.RestartCurrent:
+                        if (!CoreService.Running) CoreService.Change(true, limit);
+                        return restore.ReloadCurrent(limit);
+                    case RescueAction.ConfirmBasicConnectivity:
+                        var observed = client.Observe();
+                        if (!observed.Running || !observed.Core.Process.Alive()) return false;
+                        using (var timer = new CancellationTokenSource(limit))
+                        {
+                            var probes = new WindowsProbes(() => throw new InvalidOperationException(), () => true,
+                                AppContext.BaseDirectory, null, null, null, timer.Token);
+                            return ProbeRequests.RecoveryReady(host => probes.Http(host));
+                        }
+                    default: return false;
+                }
+            }
+            catch { return false; }
+        }
+    }
+}
