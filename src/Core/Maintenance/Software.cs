@@ -49,7 +49,8 @@ public sealed class Software(Downloads http, string current)
         if (!enabled || notice.State != "available") return notice;
         string asset = Web + "download/" + notice.Tag + "/NetworkManager-" + Stable(notice.Tag) + "-win-x64.zip";
         Task<byte[]> Fetch(string url, int max) => http.Read(new(url), u => u.OriginalString == url ||
-            u.Scheme == "https" && u.IsDefaultPort && u.UserInfo == "" && u.Host == "release-assets.githubusercontent.com",
+            u.Scheme == "https" && u.IsDefaultPort && u.UserInfo == "" &&
+            u.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com",
             max, 120, stop);
         var signature = await Fetch(asset + ".sig", 128);
         var zip = await Fetch(asset, 128_000_000);

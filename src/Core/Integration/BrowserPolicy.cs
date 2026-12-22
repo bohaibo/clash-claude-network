@@ -47,8 +47,15 @@ internal sealed class MachinePolicies : IPolicies
         }
         else
         {
-            using var key = machine.OpenSubKey(path, true);
-            key?.DeleteValue(name, false);
+            bool empty = false;
+            using (var key = machine.OpenSubKey(path, true))
+            {
+                if (key == null) return;
+                key.DeleteValue(name, false);
+                empty = path.EndsWith(@"\ExtensionInstallForcelist", StringComparison.OrdinalIgnoreCase) &&
+                        key.ValueCount == 0 && key.SubKeyCount == 0;
+            }
+            if (empty) machine.DeleteSubKey(path, false);
         }
     }
 }

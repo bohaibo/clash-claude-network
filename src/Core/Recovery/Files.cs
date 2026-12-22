@@ -81,7 +81,11 @@ internal static class Files
             }
             AtomicReplacement.Retry(() => File.Move(temp, target, replace));
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     internal static string Hash(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));

@@ -104,6 +104,33 @@ public sealed class Journal(string root)
             throw;
         }
         File.Delete(At(Marker(kind)));
+        PruneCommitted(folder, path);
+    }
+    void PruneCommitted(string folder, string keep)
+    {
+        try
+        {
+            var baseDir = At(folder);
+            if (!Directory.Exists(baseDir)) return;
+            var committed = Directory.EnumerateDirectories(baseDir)
+                .Where(d =>
+                {
+                    if (!Guid.TryParseExact(Path.GetFileName(d), "N", out _) || (File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                    var marker = Path.Combine(d, "committed.json");
+                    return File.Exists(marker) && (File.GetAttributes(marker) & FileAttributes.ReparsePoint) == 0;
+                })
+                .OrderByDescending(d => string.Equals(d, keep, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(Directory.GetLastWriteTimeUtc)
+                .Skip(1)
+                .ToArray();
+            foreach (var old in committed)
+            {
+                try { Directory.Delete(old, true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
     public void Recover(string kind, Guid id, ISlots target)
     {

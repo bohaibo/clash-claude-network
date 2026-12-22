@@ -5,6 +5,18 @@ using static NetworkManager.Core.Recovery.Files;
 
 namespace NetworkManager.Core.Recovery;
 
+internal static class RestoreDrift
+{
+    const string Key = "NetworkManager.RestoreDrift";
+    internal static InvalidDataException Throw(string message)
+    {
+        var ex = new InvalidDataException(message);
+        ex.Data[Key] = true;
+        return ex;
+    }
+    internal static bool IsDrift(Exception ex) => ex is InvalidDataException && ex.Data.Contains(Key);
+}
+
 public enum Step
 {
     RemoveSchedule, Firewall, WebRtc, Location, RegionTime, ServiceStartup, Ipv6, LegacyRegion,
@@ -125,7 +137,7 @@ public sealed partial class SnapshotVault
         var generated=new HashSet<string>(Names);
         if (Exists(Plan) && Read(Plan)["generated_files"] is JsonArray files)
             foreach (var f in files) generated.Add(Relative(f!.GetValue<string>()));
-        var targets=ClientMerge.Plan(p,live,generated);
+        var targets=ClientMerge.Plan(p,live,generated,removeManagedChains:enclosing==null);
         var before=live.OrderBy(x=>x.Key,StringComparer.Ordinal).ToDictionary(x=>Relative(x.Key),x=>Hash(x.Value), Names);
         var hash=PlanHash;
         string approval=Digest(new {id,p.Fingerprint,targets,before,hash});
@@ -201,12 +213,12 @@ public sealed partial class SnapshotVault
         var current=steps[next];
         foreach (var name in live.Keys.Union(expected.Keys,Names))
         {
-            if (name=="clash-verge.yaml" && current.Step is Step.StartClient or Step.ConfirmRuntime && data.Targets.Rebuild) continue;
+            if (Names.Equals(name,"clash-verge.yaml") && current.Step is Step.StartClient or Step.ConfirmRuntime && data.Targets.Rebuild) continue;
             var actual=live.TryGetValue(name,out var bytes)?Hash(bytes):null;
             if (actual==expected.GetValueOrDefault(name)) continue;
-            if (name==current.Name && (current.Step==Step.Remove && actual==null ||
+            if (Names.Equals(name,current.Name) && (current.Step==Step.Remove && actual==null ||
                 current.Step==Step.Write && actual==Hash(current.Data!))) continue;
-            throw new InvalidDataException("User edit detected during restore");
+            throw RestoreDrift.Throw("User edit detected during restore");
         }
     }
 
@@ -263,8 +275,9 @@ public sealed partial class SnapshotVault
         }
         var result=new RestoreResult(point.SystemRecorded,index,null,null,point.SystemRecorded?"complete":"system-not-recorded");
         Save(Child(Root,"restore-result.json"),result);
-        File.Delete(Pending);
-        File.Delete(Child(Root,Leaf(progress.String("intent"))));
+        AtomicReplacement.Retry(() => File.Delete(Pending));
+        var intentPath=Child(Root,Leaf(progress.String("intent")));
+        AtomicReplacement.Retry(() => File.Delete(intentPath));
         return result;
     }
 }

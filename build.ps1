@@ -14,14 +14,16 @@ function Clear-DirectoryChildren([string]$Path) {
         Get-ChildItem -LiteralPath $Path -Force | Remove-Item -Recurse -Force
     }
 }
-Clear-DirectoryChildren (Join-Path $local 'builds')
-Clear-DirectoryChildren (Join-Path $local 'tests')
+if (!$KeepWork) {
+    Clear-DirectoryChildren (Join-Path $local 'builds')
+    Clear-DirectoryChildren (Join-Path $local 'tests')
+}
 $work=Join-Path $local ('builds/'+[guid]::NewGuid().ToString('N'))
 $pub=Join-Path $work 'publish'
 $stage=Join-Path $work 'portable'
 $test=Join-Path $work '中文 路径'
 $release=Join-Path $local 'releases'
-$buildOptions=@('-p:NetworkManagerLive=false')
+$buildOptions=@('-p:NetworkManagerLive=false','-p:ContinuousIntegrationBuild=true','-p:Deterministic=true')
 $env:NM_EXPECT_LIVE='0'
 if ($Live) {
     if ($CompareFrozen) { throw 'Run the frozen preview comparison separately from the live build' }
@@ -35,7 +37,7 @@ if ($Live) {
         if ($used -ne $bytes.Length -or $key.ExportParameters($false).Curve.Oid.Value -ne '1.2.840.10045.3.1.7') { throw 'Expected P-256 SPKI public key' }
     } finally { $key.Dispose() }
     $keyHash=(Get-FileHash -LiteralPath $pubKey).Hash
-    $buildOptions=@('-p:NetworkManagerLive=true',"-p:ReleasePublicKey=$pubKey")
+    $buildOptions=@('-p:NetworkManagerLive=true',"-p:ReleasePublicKey=$pubKey",'-p:ContinuousIntegrationBuild=true','-p:Deterministic=true')
     $env:NM_EXPECT_LIVE='1'
 } else { $release=Join-Path $release 'preview' }
 $null=New-Item -ItemType Directory -Path $stage,$release -Force
@@ -74,12 +76,15 @@ $props=([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup
 $runtime=$props.RuntimeFrameworkVersion
 $base="NetworkManager-$($props.Version)-win-x64"
 if (!$Live) { $base+='-preview' }
+$coreXml=[xml](Get-Content 'src/Core/Core.csproj' -Raw)
+$bcVersion=$coreXml.SelectSingleNode("//PackageReference[@Include='BouncyCastle.Cryptography']").Version
+if ([string]::IsNullOrWhiteSpace($bcVersion)) { throw 'Missing BouncyCastle.Cryptography version in src/Core/Core.csproj' }
 $files=[ordered]@{
     'NetworkManager.exe'=Join-Path $pub 'NetworkManager.exe'
     '使用说明.txt'=$(if ($Live) { 'packaging/portable-live.txt' } else { 'packaging/portable.txt' })
     'LICENSE.txt'='LICENSE'
     'Runtime/YamlDotNet-LICENSE.txt'='packaging/YamlDotNet-LICENSE.txt'
-    'Runtime/BouncyCastle-LICENSE.md'=Join-Path $env:NUGET_PACKAGES 'bouncycastle.cryptography/2.6.2/LICENSE.md'
+    'Runtime/BouncyCastle-LICENSE.md'=Join-Path $env:NUGET_PACKAGES "bouncycastle.cryptography/$bcVersion/LICENSE.md"
     'Runtime/Script-LICENSE.txt'='packaging/Script-LICENSE.txt'
     'Runtime/LICENSE.txt'=Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64\$runtime\LICENSE.TXT"
     'Runtime/THIRD-PARTY-NOTICES.txt'=Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64\$runtime\THIRD-PARTY-NOTICES.TXT"
@@ -93,7 +98,21 @@ $manifest=foreach ($item in $files.GetEnumerator()) {
 }
 $manifest | Set-Content (Join-Path $stage 'SHA256SUMS.txt') -Encoding utf8
 $archive=Join-Path $work "$base.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($stage,$archive,[IO.Compression.CompressionLevel]::Fastest,$false)
+$fixedZipTime=[DateTimeOffset]::new(2026,1,1,0,0,0,[TimeSpan]::Zero)
+$zipEntries=[string[]](@($files.Keys) + 'SHA256SUMS.txt')
+[Array]::Sort($zipEntries,[StringComparer]::Ordinal)
+$zip=[IO.Compression.ZipFile]::Open($archive,[IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($entryName in $zipEntries) {
+        $entry=$zip.CreateEntry($entryName.Replace('\','/'),[IO.Compression.CompressionLevel]::Fastest)
+        $entry.LastWriteTime=$fixedZipTime
+        $src=[IO.File]::OpenRead((Join-Path $stage $entryName))
+        try {
+            $dst=$entry.Open()
+            try { $src.CopyTo($dst) } finally { $dst.Dispose() }
+        } finally { $src.Dispose() }
+    }
+} finally { $zip.Dispose() }
 [IO.Compression.ZipFile]::ExtractToDirectory($archive,$test)
 $relative=@(Get-ChildItem -LiteralPath $test -Recurse -Force -File | ForEach-Object {
     [IO.Path]::GetRelativePath($test,$_.FullName).Replace('\','/')

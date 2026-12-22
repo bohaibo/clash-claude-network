@@ -105,11 +105,17 @@ public static class Health
         facts[Topic.Routing] = generator && new[] { "mode", "find-process-mode", "rules", "rule-providers", "proxy-groups", "proxies", "ipv6" }.All(Equal);
         return facts;
     }
+    static bool IsFresh(LocalState state, DateTimeOffset now) =>
+        !state.Loading && !state.Stale && state.ReadAt <= now && (now - state.ReadAt).TotalSeconds < 30;
+    static AuditRun? CurrentRun(LocalState state, DateTimeOffset now) =>
+        IsFresh(state, now) && state.Pending.Length == 0 && state.Last is { } run &&
+        run.Simulated == state.Simulated && run.Revision == state.Revision && run.Version == Audit.Version &&
+        run.At <= now && (state.AppliedAt == null || run.At >= state.AppliedAt) ? run : null;
     public static Finding[] Summarize(LocalState state, DateTimeOffset now)
     {
         var list = new List<Finding>();
         foreach (var topic in state.Pending.Distinct().Where(t => Enum.IsDefined(t) && t <= Topic.Upgrade)) list.Add(new(topic, Priority.Blocked));
-        bool fresh = !state.Loading && !state.Stale && state.ReadAt <= now && (now - state.ReadAt).TotalSeconds < 30;
+        bool fresh = IsFresh(state, now);
         if (!state.Configured) list.Add(new(Topic.Configuration, state.HasPlan ? Priority.Bad : state.Loading ? Priority.Unknown : Priority.Idle));
         else
         {
@@ -120,8 +126,7 @@ public static class Health
                     value == true ? Priority.Good : value == false ? topic is Topic.Bypass or Topic.Baseline or Topic.Updates ? Priority.Warning : Priority.Bad : Priority.Unknown));
             }
             var history = Priority.Unknown;
-            if (fresh && state.Pending.Length==0 && state.Last is { } run && run.Simulated == state.Simulated && run.Revision == state.Revision && run.Version == Audit.Version &&
-                run.At <= now && (state.AppliedAt == null || run.At >= state.AppliedAt))
+            if (CurrentRun(state, now) is { } run)
             {
                 if (run.Failed != null || run.Reports.Any(r => !r.Passed)) history = Priority.Bad;
                 else if (run.Coverage() == Coverage.Full && run.Passed(state.Revision, Audit.Version, state.Simulated))
@@ -137,16 +142,24 @@ public static class Health
         var rows = Summarize(state, now);
         var lines = new List<string> { state.Simulated ? "网络诊断 · 离线样例" : "网络诊断 · 本机记录", Limit, "" };
         lines.AddRange(rows.Select(row => $"【{row.Label}】{row.Title}"));
+        var run = CurrentRun(state, now);
         var stages = Audit.Required.Select(stage =>
         {
-            var entries = state.Last?.Reports.Where(r => r.Stage == stage).ToArray() ?? [];
-            string status = entries.Length != 1 || entries[0].Run != state.Last!.Id || entries[0].Revision != state.Last.Revision ||
-                entries[0].Version != state.Last.Version ? "未核实" : !entries[0].Passed ? "未通过" :
+            var entries = run?.Reports.Where(r => r.Stage == stage).ToArray() ?? [];
+            string status = entries.Length != 1 || entries[0].Run != run!.Id || entries[0].Revision != run.Revision ||
+                entries[0].Version != run.Version ? "未核实" : !entries[0].Passed ? "未通过" :
                 stage is Stage.FirewallBefore or Stage.FirewallAfter && entries[0].Firewall?.Complete != true ? "未核实" : "通过";
             return new { name = Evidence.Name(stage), status };
-        }).ToArray();
+        })
+        .Append(new
+        {
+            name = "ipv6-recheck",
+            status = run == null ? "未核实" : run.Ipv6Restored ? "通过" :
+                run.Reports.Any(r => r.Stage is Stage.NodeOutage or Stage.TunOff or Stage.CoreExit) ? "未通过" : "未核实"
+        })
+        .ToArray();
         lines.Add(""); lines.AddRange(stages.Select(s => s.name + "  " + s.status));
-        var network = state.Last?.Reports.LastOrDefault(r => r.Network != null)?.Network;
+        var network = run?.Reports.LastOrDefault(r => r.Network != null)?.Network;
         static string Tool(ToolState? s) => s switch { ToolState.Missing => "未测试", ToolState.Passed => "通过", null => "未核实", _ => "未通过" };
         var checks = new
         {
@@ -154,7 +167,7 @@ public static class Health
             npm = Tool(network?.Npm),
             dns = network?.DnsPassed == 6,
             udp = network?.Attempts.LastOrDefault() is { Routed: true, Region: true } ? "路由已核对" :
-                network?.Attempts.Length > 0 && network.Attempts.All(a => a.Status == Wire.Timeout) && state.Last?.Static == true ? "静态阻断" : "未核实"
+                network?.Attempts.Length > 0 && network.Attempts.All(a => a.Status == Wire.Timeout) && run?.Static == true ? "静态阻断" : "未核实"
         };
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))

@@ -478,5 +478,18 @@ internal static class StaticMaintenanceChecks
             assert(rejected && host.Data["profiles/managed.yaml"].SequenceEqual(before) && host.Reloads == 0,
                 "V1-1147 missing chain node never replaced");
         }
+
+        // Batch 4: Journal.Commit prunes older committed <kind>-updates/<guid> directories while keeping the newest 1 per kind.
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(root, "batch4-journal-prune")).FullName;
+            var j = new Journal(dir);
+            var mem = new Preview.Memory();
+            j.Commit("task", mem, new() { ["a.txt"] = [1] }, false, () => { });
+            j.Commit("task", mem, new() { ["a.txt"] = [2] }, false, () => { });
+            j.Commit("task", mem, new() { ["a.txt"] = [3] }, false, () => { });
+            var dirs = Directory.GetDirectories(Path.Combine(dir, "task-updates"));
+            bool keptOneCommitted = dirs.Length == 1 && File.Exists(Path.Combine(dirs[0], "committed.json"));
+            assert(keptOneCommitted, "Journal.Commit prunes older committed update directories and keeps newest 1 per kind");
+        }
     }
 }

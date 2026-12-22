@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using NetworkManager.Core.Configuration;
 using NetworkManager.Core.Recovery;
 using static NetworkManager.Core.Configuration.Model;
@@ -35,18 +36,18 @@ public static class ShareBundle
         if (!trimmed.StartsWith('{'))
             return (Mobile.Import(bytes), []);
 
-        using var doc = JsonDocument.Parse(text);
-        var root = doc.RootElement;
-        Need(root.ValueKind == JsonValueKind.Object, "配置包格式无效");
-        Need(root.TryGetProperty("format", out var fmt) && fmt.GetString() == Format, "不支持的配置包版本");
-        Need(root.TryGetProperty("android_yaml", out var yamlEl) && yamlEl.ValueKind == JsonValueKind.String, "缺少节点配置");
-        string yaml = yamlEl.GetString() ?? "";
-        var choice = Mobile.Import(Encoding.UTF8.GetBytes(yaml));
+        JsonObject root;
+        try { root = Files.Json(Encoding.UTF8.GetBytes(text)); }
+        catch (JsonException) { throw new InvalidDataException("配置包格式无效"); }
+        Need(root["format"] is JsonValue fmtVal && fmtVal.TryGetValue<string>(out var fmt) && fmt == Format, "不支持的配置包版本");
+        string? yaml = null;
+        Need(root["android_yaml"] is JsonValue yamlVal && yamlVal.TryGetValue(out yaml) && yaml != null, "缺少节点配置");
+        var choice = Mobile.Import(Encoding.UTF8.GetBytes(yaml!));
 
         PrivateGroup[] groups = [];
-        if (root.TryGetProperty("direct_groups", out var groupsEl))
+        if (root.TryGetPropertyValue("direct_groups", out var groupsNode))
         {
-            string wrapped = JsonSerializer.Serialize(new { version = 1, groups = groupsEl });
+            string wrapped = new JsonObject { ["version"] = 1, ["groups"] = groupsNode?.DeepClone() }.ToJsonString();
             groups = PrivateSync.ParsePlain(wrapped);
         }
         return (choice, groups);

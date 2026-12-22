@@ -65,6 +65,7 @@ public sealed partial class SnapshotVault
             return new(false, RecoverGuard(token,worker,request:true));
         }
         var verdict=RecoverGuard(token,worker);
+        if (verdict==Verdict.Stale) verdict=Verdict.Committed;
         return new(true,verdict);
     }
 
@@ -110,6 +111,7 @@ public static class RuntimeConfirmation
                     clock.RestartCurrentCore();
                 }
             }
+            catch (InvalidDataException e) when (RestoreDrift.IsDrift(e)) { throw; }
             catch (Exception e) when (e is InvalidDataException or IOException or InvalidOperationException or
                 KeyNotFoundException or FormatException or YamlDotNet.Core.YamlException) { }
             if (Left()>0) clock.Delay((int)Math.Min(500,Left()));

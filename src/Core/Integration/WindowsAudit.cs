@@ -133,9 +133,10 @@ internal sealed class WindowsAudit(LocalStore store, string snapshot, Environmen
         }
         return !before.Intersect(Matches()).Any();
     }
-    Wire Probe(Action test)
+    internal static Wire Probe(Action test, CancellationToken stop)
     {
         try { test(); return Wire.Connected; }
+        catch (TimeoutException) { return Wire.Timeout; }
         catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return Wire.Timeout; }
         catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AccessDenied or SocketError.NetworkUnreachable or SocketError.HostUnreachable) { return Wire.Blocked; }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { return Wire.Timeout; }
@@ -149,8 +150,8 @@ internal sealed class WindowsAudit(LocalStore store, string snapshot, Environmen
         timer.CancelAfter(TimeSpan.FromSeconds(4));
         using var socket = new TcpClient(AddressFamily.InterNetwork);
         socket.ConnectAsync(IPAddress.Parse(host), 443, timer.Token).AsTask().GetAwaiter().GetResult();
-    });
-    public Wire NewDns(bool tcp) => Probe(() => wire.Query("8.8.8.8", "example.com", 1, tcp, null));
+    }, stop);
+    public Wire NewDns(bool tcp) => Probe(() => wire.Query("8.8.8.8", "example.com", 1, tcp, null), stop);
     public void Restore(Fault kind, byte[] original, TimeSpan timeout)
     {
         var request = current ?? throw new InvalidDataException();

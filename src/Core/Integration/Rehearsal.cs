@@ -55,7 +55,7 @@ public static class Rehearsal
         {
             Steps.Add(step switch
             {
-                NativeStep.Preflight => "预检",
+                NativeStep.Preflight or NativeStep.ReapplyCheck => "预检",
                 NativeStep.System => "系统设置",
                 NativeStep.Firewall => "防火墙",
                 NativeStep.Recheck => "网卡复核",

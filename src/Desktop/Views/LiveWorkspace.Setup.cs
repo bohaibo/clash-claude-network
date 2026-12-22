@@ -1,0 +1,446 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using NetworkManager.Core.Diagnostics;
+
+namespace NetworkManager;
+
+internal sealed partial class LiveWorkspace
+{
+    UIElement BuildSetupPage()
+    {
+        var stack = new StackPanel();
+
+        // Hero Status Card
+        var heroStack = new StackPanel();
+        var topRow = new DockPanel();
+        heroBadge.CornerRadius = new CornerRadius(6);
+        heroBadge.BorderThickness = new Thickness(1);
+        heroBadge.Padding = new Thickness(10, 4, 10, 4);
+        heroBadge.Margin = new Thickness(0, 0, 10, 0);
+        heroBadge.VerticalAlignment = VerticalAlignment.Center;
+        heroBadgeText.FontSize = 12;
+        heroBadgeText.FontWeight = FontWeights.SemiBold;
+        heroBadge.Child = heroBadgeText;
+        DockPanel.SetDock(heroBadge, Dock.Left);
+        topRow.Children.Add(heroBadge);
+        heroTitle.FontSize = 19;
+        heroTitle.FontWeight = FontWeights.Bold;
+        heroTitle.Foreground = BrushOf("TextPrimary", "#0F172A");
+        heroTitle.VerticalAlignment = VerticalAlignment.Center;
+        topRow.Children.Add(heroTitle);
+        heroStack.Children.Add(topRow);
+        heroDesc.FontSize = 13.5;
+        heroDesc.Foreground = BrushOf("TextSecondary", "#475569");
+        heroDesc.TextWrapping = TextWrapping.Wrap;
+        heroDesc.LineHeight = 21;
+        heroDesc.Margin = new Thickness(0, 8, 0, 0);
+        heroStack.Children.Add(heroDesc);
+        heroMeta.Margin = new Thickness(0, 10, 0, 0);
+        heroStack.Children.Add(heroMeta);
+        heroActions.Margin = new Thickness(0, 10, 0, 0);
+        heroStack.Children.Add(heroActions);
+
+        // 3-step beginner stepper (shown when not yet configured)
+        stepperRow.Margin = new Thickness(0, 14, 0, 0);
+        stepperRow.ColumnDefinitions.Add(new ColumnDefinition());
+        stepperRow.ColumnDefinitions.Add(new ColumnDefinition());
+        stepperRow.ColumnDefinitions.Add(new ColumnDefinition());
+        (string Step, string Title, string Detail)[] steps =
+        [
+            ("1", "准备 Clash", "打开 Clash Verge Rev 并导入你的机场订阅"),
+            ("2", "选节点与地区", "在下方挑一个稳定海外节点，核对地区代码"),
+            ("3", "一键配置并重启", "点击开始配置，自动验收结束后重启一次电脑")
+        ];
+        for (int i = 0; i < steps.Length; i++)
+        {
+            var box = new StackPanel { Orientation = Orientation.Horizontal };
+            var num = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(12),
+                Background = BrushOf("Accent", "#0D7A6F"),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 1, 9, 0),
+                Child = new TextBlock { Text = steps[i].Step, Foreground = Brushes.White, FontSize = 12, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            };
+            var txt = new StackPanel();
+            txt.Children.Add(new TextBlock { Text = steps[i].Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#0F172A") });
+            txt.Children.Add(new TextBlock { Text = steps[i].Detail, FontSize = 12, Foreground = BrushOf("TextSecondary", "#475569"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            box.Children.Add(num);
+            box.Children.Add(txt);
+            var cell = Card(box, "SubtleCard", 0);
+            cell.Background = new SolidColorBrush(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF));
+            cell.Padding = new Thickness(12, 10, 12, 10);
+            cell.Margin = new Thickness(i == 0 ? 0 : 6, 0, i == 2 ? 0 : 6, 0);
+            SetColumn(cell, i);
+            stepperRow.Children.Add(cell);
+        }
+        heroStack.Children.Add(stepperRow);
+        stack.Children.Add(Card(heroStack, "HeroCard"));
+
+        // Node Selection & Apply Card
+        var formPanel = new StackPanel();
+        var formHeader = new DockPanel();
+        DockPanel.SetDock(toggleSetupBtn, Dock.Right);
+        toggleSetupBtn.Padding = new Thickness(12, 6, 12, 6);
+        toggleSetupBtn.VerticalAlignment = VerticalAlignment.Center;
+        toggleSetupBtn.Click += (_, _) =>
+        {
+            setupExpandedByUser = !setupExpandedByUser;
+            ApplySetupCardState(hasPlan);
+        };
+        formHeader.Children.Add(toggleSetupBtn);
+        DockPanel.SetDock(reloadSubsButton, Dock.Right);
+        reloadSubsButton.Padding = new Thickness(12, 6, 12, 6);
+        reloadSubsButton.Margin = new Thickness(0, 0, 8, 0);
+        reloadSubsButton.VerticalAlignment = VerticalAlignment.Center;
+        reloadSubsButton.Click += async (_, _) => await LoadSourcesAsync(true);
+        formHeader.Children.Add(reloadSubsButton);
+        var fTitles = new StackPanel();
+        setupCardTitle.Text = "选择你的海外节点";
+        setupCardTitle.FontSize = 15.5;
+        setupCardTitle.FontWeight = FontWeights.SemiBold;
+        setupCardTitle.Foreground = BrushOf("TextPrimary", "#0F172A");
+        setupCardSubtitle.Text = "新手保持默认「选订阅节点」即可；如需导入配置包或设置链式 / 静态 IP，切换上方模式标签。";
+        setupCardSubtitle.FontSize = 13;
+        setupCardSubtitle.Foreground = BrushOf("TextMuted", "#64748B");
+        setupCardSubtitle.TextWrapping = TextWrapping.Wrap;
+        setupCardSubtitle.LineHeight = 20;
+        setupCardSubtitle.Margin = new Thickness(0, 3, 12, 0);
+        fTitles.Children.Add(setupCardTitle);
+        fTitles.Children.Add(setupCardSubtitle);
+        formHeader.Children.Add(fTitles);
+        formPanel.Children.Add(formHeader);
+
+        setupBody.Margin = new Thickness(0, 12, 0, 0);
+        setupLoadNote.FontSize = 13;
+        setupLoadNote.Foreground = BrushOf("AccentText", "#0F5E56");
+        setupLoadNote.TextWrapping = TextWrapping.Wrap;
+        setupLoadNote.Margin = new Thickness(0, 0, 0, 8);
+        setupBody.Children.Add(setupLoadNote);
+
+        setupBody.Children.Add(setupForm);
+
+        var ctaRow = new DockPanel { Margin = new Thickness(0, 18, 0, 0) };
+        applyButton.Padding = new Thickness(22, 10, 22, 10);
+        applyButton.FontSize = 14;
+        applyButton.VerticalAlignment = VerticalAlignment.Center;
+        applyButton.Click += async (_, _) => await ApplyNowAsync();
+        DockPanel.SetDock(applyButton, Dock.Left);
+        ctaRow.Children.Add(applyButton);
+        applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+        ctaRow.Children.Add(applyHint);
+        setupBody.Children.Add(ctaRow);
+        formPanel.Children.Add(setupBody);
+        stack.Children.Add(Card(formPanel));
+
+        // 6-item What This Does Grid
+        var whatPanel = new StackPanel();
+        whatPanel.Children.Add(TitleText("一键配置会帮你完成什么"));
+        whatPanel.Children.Add(MutedText("全部变更均保留首次恢复点，随时可以在左侧「快照与恢复」一键还原。", new Thickness(0, 3, 0, 12)));
+        var grid = new UniformGrid { Columns = 3 };
+        (string Title, string Desc)[] effects =
+        [
+            ("固定海外节点分流", "海外流量固定走你选的节点，国内网站自动直连，不乱跳节点。"),
+            ("防漏流严格防火墙", "节点波动时保留国内直连；代理内核停止时自动阻断公网防泄漏。"),
+            ("关闭系统 IPv6", "禁用系统与网卡 IPv6 绑定，减少双栈绕行漏出真实地址的风险。"),
+            ("自动匹配地区与时区", "关闭自动定位与校时，按你选择的出口地区调整时区与区域格式。"),
+            ("清理旧代理冲突", "移除残留系统代理及 Git / npm / Docker 旧代理，统一由 TUN 接管。"),
+            ("浏览器 WebRTC 防护", "为 Chrome、Edge、Firefox 开启可撤销的 WebRTC 防泄漏策略。")
+        ];
+        for (int idx = 0; idx < effects.Length; idx++)
+        {
+            var item = effects[idx];
+            var mini = new StackPanel();
+            mini.Children.Add(new TextBlock { Text = item.Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#0F172A") });
+            mini.Children.Add(MutedText(item.Desc, new Thickness(0, 4, 0, 0)));
+            var border = Card(mini, "SubtleCard", 0);
+            int col = idx % 3;
+            border.Margin = new Thickness(col == 0 ? 0 : 5, 0, col == 2 ? 0 : 5, 10);
+            grid.Children.Add(border);
+        }
+        whatPanel.Children.Add(grid);
+        whatCard.Child = whatPanel;
+        whatCard.Margin = new Thickness(0, 0, 0, 16);
+        ApplyStyle(whatCard, "Card");
+        stack.Children.Add(whatCard);
+
+        // Advanced Ops (shown when configured)
+        var moreStack = new StackPanel();
+        moreStack.Children.Add(MutedText("仅在配置异常需要补全，或想先还原再重新配置时使用，日常无需打开。", new Thickness(0, 0, 0, 10)));
+        var moreButtons = new WrapPanel();
+        var supp = new Button { Content = "修复当前配置", Margin = new Thickness(0, 0, 10, 6) };
+        var reconfig = new Button { Content = "重置并重新配置", Margin = new Thickness(0, 0, 0, 6) };
+        ApplyStyle(supp, "SecondaryButton");
+        ApplyStyle(reconfig, "SecondaryButton");
+        supp.Click += async (_, _) => await RunSimpleActionAsync(4, "按当前配置重新补全分流规则与系统设置？");
+        reconfig.Click += async (_, _) => await RunSimpleActionAsync(5, "先还原到首次配置前状态，再按当前配置重新应用？此操作需要管理员权限。");
+        moreButtons.Children.Add(supp);
+        moreButtons.Children.Add(reconfig);
+        moreStack.Children.Add(moreButtons);
+        moreOps.Content = moreStack;
+        moreOps.Margin = new Thickness(0, 0, 0, 8);
+        stack.Children.Add(moreOps);
+
+        return stack;
+    }
+
+    void ApplySetupCardState(bool configured)
+    {
+        if (!configured)
+        {
+            setupCardTitle.Text = "选择你的海外节点";
+            setupCardSubtitle.Text = "新手保持默认「选订阅节点」即可；如需导入配置包或设置链式 / 静态 IP，切换上方模式标签。";
+            toggleSetupBtn.Visibility = Visibility.Collapsed;
+            setupBody.Visibility = Visibility.Visible;
+            return;
+        }
+        setupCardTitle.Text = "更换节点或重新配置";
+        setupCardSubtitle.Text = "当前配置已生效；如需更换节点、导入配置包或切换连接方式，点击右侧展开。";
+        toggleSetupBtn.Visibility = Visibility.Visible;
+        toggleSetupBtn.Content = setupExpandedByUser ? "收起配置表单" : "展开配置表单";
+        setupBody.Visibility = setupExpandedByUser ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void RenderHero(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending)
+    {
+        hasPlan = plan != null;
+        ApplySetupCardState(hasPlan);
+        heroMeta.Children.Clear();
+        heroActions.Children.Clear();
+        if (pending != null)
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "需要恢复", "DangerSoft", "#FEF2F2", "DangerBorder", "#FECACA", "DangerText", "#B91C1C");
+            heroTitle.Text = "请先处理未完成的恢复记录";
+            heroDesc.Text = pending.Detail;
+            stepperRow.Visibility = Visibility.Collapsed;
+            moreOps.Visibility = plan != null ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        if (plan == null)
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "尚未配置", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
+            heroTitle.Text = "开始配置你的 Windows 网络环境";
+            heroDesc.Text = "按下面 3 步操作，即可完成固定海外节点分流、防漏流防火墙、IPv6 关闭与地区时区匹配。首次配置前会自动保存恢复点。";
+            stepperRow.Visibility = Visibility.Visible;
+            whatCard.Visibility = Visibility.Visible;
+            moreOps.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        stepperRow.Visibility = Visibility.Collapsed;
+        whatCard.Visibility = Visibility.Collapsed;
+        moreOps.Visibility = Visibility.Visible;
+        bool verified = state?.Last != null && state.Last.At >= state.AppliedAt &&
+                        state.Last.Revision == state.Revision &&
+                        state.Last.Coverage() == Coverage.Full &&
+                        state.Last.Passed(state.Revision, Audit.Version, false);
+        if (verified)
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 验收通过", "AccentSoft", "#E8F7F4", "InfoBorder", "#CCFBF1", "AccentText", "#0F5E56");
+        else
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 待验收", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
+        heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成当前电脑配置" : $"当前节点：{plan.Node}";
+        heroDesc.Text = verified
+            ? "当前网络配置已写入，且最近一次完整网络验收已通过。你可以随时在左侧管理直连、更新规则或恢复快照。"
+            : "当前配置已写入，但尚未检测到与当前配置匹配的完整验收记录。建议点击下方按钮执行一次验收。";
+
+        if (!string.IsNullOrWhiteSpace(plan.Region)) heroMeta.Children.Add(Pill("出口地区 " + plan.Region, "#E8F7F4", "#0F5E56", "#CCFBF1"));
+        if (plan.ConfiguredAt is { } at) heroMeta.Children.Add(Pill($"配置时间 {at.LocalDateTime:yyyy-MM-dd HH:mm}", "#F8FAFC", "#475569", "#E4EAF2"));
+
+        var goAudit = new Button { Content = "去网络验收", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
+        var goRules = new Button { Content = "更新分流规则", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
+        var goBypass = new Button { Content = "管理临时直连", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
+        var goSnap = new Button { Content = "恢复快照", Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(14, 7, 14, 7) };
+        ApplyStyle(goRules, "SecondaryButton");
+        ApplyStyle(goBypass, "SecondaryButton");
+        ApplyStyle(goSnap, "SecondaryButton");
+        goAudit.Click += (_, _) => nav.SelectedIndex = 1;
+        goRules.Click += (_, _) => { nav.SelectedIndex = 1; _ = Dispatcher.BeginInvoke(() => rulesSection?.BringIntoView()); };
+        goBypass.Click += (_, _) => nav.SelectedIndex = 2;
+        goSnap.Click += (_, _) => nav.SelectedIndex = 4;
+        heroActions.Children.Add(goAudit);
+        heroActions.Children.Add(goRules);
+        heroActions.Children.Add(goBypass);
+        heroActions.Children.Add(goSnap);
+    }
+
+    async Task LoadSourcesAsync(bool force)
+    {
+        if (fixture || (sourcesLoaded && !force)) return;
+        setupLoadNote.Text = "正在读取 Clash 订阅与已保存配置…";
+        setupForm.IsEnabled = false;
+        reloadSubsButton.IsEnabled = false;
+        try
+        {
+            var choices = await discovery.Start(() => Task.Run(readChoices));
+            setupForm.Load(choices.Sources, choices.Saved);
+            sourceRevision = choices.Revision;
+            sourcesLoaded = true;
+            reloadSubsButton.Visibility = choices.Sources.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            setupLoadNote.Text = choices.Sources.Length == 0
+                ? "暂未检测到 Clash 订阅，请先打开 Clash Verge Rev 导入订阅后再点「重新检测订阅」。"
+                : $"已读取 {choices.Sources.Length} 个订阅，请选择海外节点并确认出口地区。";
+        }
+        catch
+        {
+            sourceRevision = null;
+            sourcesLoaded = true;
+            setupForm.Load([]);
+            reloadSubsButton.Visibility = Visibility.Visible;
+            setupLoadNote.Text = "未检测到已初始化的 Clash Verge Rev 配置目录。请先安装并打开一次 Clash Verge Rev（启用服务模式），再点击「重新检测订阅」。";
+        }
+        finally
+        {
+            setupForm.IsEnabled = true;
+            reloadSubsButton.IsEnabled = true;
+            UpdateApplyEnabled();
+            UpdateFooterStatus();
+        }
+    }
+
+    void UpdateApplyEnabled()
+    {
+        bool ready = setupForm.Ready();
+        applyButton.IsEnabled = !busy && currentPending == null && sourceRevision != null && ready;
+        if (busy)
+        {
+            applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+            applyHint.Text = "任务正在执行，请稍候…";
+        }
+        else if (currentPending != null)
+        {
+            applyHint.Foreground = BrushOf("DangerText", "#B91C1C");
+            applyHint.Text = "请先处理顶部提示的未完成操作。";
+        }
+        else if (sourceRevision == null)
+        {
+            applyHint.Foreground = BrushOf("WarningText", "#92400E");
+            applyHint.Text = setupForm.IsImportMode
+                ? "请先安装并启动一次 Clash Verge Rev（无需导入机场订阅），再点击「重新检测订阅」即可应用导入的配置。"
+                : "尚未成功读取订阅列表，请先点击「重新检测订阅」。";
+        }
+        else if (!ready)
+        {
+            applyHint.Foreground = BrushOf("WarningText", "#92400E");
+            applyHint.Text = setupForm.ReadinessHint();
+        }
+        else
+        {
+            applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+            applyHint.Text = "点击后先预览变更清单，再弹出 Windows 管理员授权（完成后自动验收约 1–2 分钟）。";
+        }
+    }
+
+    async Task ApplyNowAsync()
+    {
+        if (fixture || busy || sourceRevision == null || !setupForm.Ready()) return;
+        SetBusy(true);
+        try
+        {
+            var (id, choice) = setupForm.Read();
+            int code = await LiveActions.Execute(1, id, "", ConfirmDialog, choice, sourceRevision, owner, setupForm, dock);
+            if (code is 0 or 4 or 12 or 13)
+            {
+                try
+                {
+                    await setupForm.FinishImport(owner, id, partialApply: code is 12 or 13);
+                    while (setupForm.HasPendingBypassSave && ConfirmDialog("导入的临时直连分组尚未保存，是否立即重试保存？"))
+                        await setupForm.RetryPendingBypassAsync(owner);
+                }
+                catch { MessageBox.Show(owner, "节点已应用，但导入来源记录或直连分组保存未完成。", "网络配置中心"); }
+                InvalidatePages();
+                setupForm.Reset();
+                setupExpandedByUser = false;
+                sourcesLoaded = false;
+                await LoadSourcesAsync(true);
+            }
+            string applyMsg = code switch
+            {
+                0 => "配置已完成并通过网络验收！\n\n请重启一次电脑，以使系统 IPv6 关闭、地区与时区设置完全生效。",
+                4 => "配置已写入，但自动验收未全部通过。\n\n建议打开「网络与规则」查看验收详情；如需完整生效也请先重启一次电脑。",
+                _ => LiveActions.Result(code)
+            };
+            MessageBox.Show(owner, applyMsg, "网络配置中心");
+        }
+        catch (Exception error)
+        {
+            LogBrokerFailure(error);
+            MessageBox.Show(owner, "无法完成配置，请核对订阅状态、权限与事务记录。", "网络配置中心");
+        }
+        finally
+        {
+            SetBusy(false);
+            await RefreshHomeAndPendingAsync();
+        }
+    }
+
+    async Task RunSimpleActionAsync(int index, string confirmMessage)
+    {
+        if (fixture || busy) return;
+        SetBusy(true);
+        try
+        {
+            int code = await LiveActions.Execute(index, "", "", _ => ConfirmDialog(confirmMessage), owner: owner, dock: dock);
+            if (index is 4 or 5 && code != 3) InvalidatePages();
+            if (index is 6 or 7 && code != 3 && nav.SelectedIndex == 1) await acceptanceView.Refresh(true);
+            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+        }
+        catch (Exception error)
+        {
+            LogBrokerFailure(error);
+            MessageBox.Show(owner, "无法完成操作，请检查权限与事务记录。", "网络配置中心");
+        }
+        finally
+        {
+            SetBusy(false);
+            await RefreshHomeAndPendingAsync();
+            if (nav.SelectedIndex == 1) await acceptanceView.Refresh(true);
+        }
+    }
+
+    async Task RecoverPendingAsync()
+    {
+        if (fixture || busy || currentPending is not { Index: > 0 } p) return;
+        SetBusy(true);
+        try
+        {
+            int code = await LiveActions.Execute(p.Index, p.Target, "", _ => ConfirmDialog($"立即恢复：{p.Title}？"), owner: owner, dock: dock);
+            if (p.Index == 14 && code == 0)
+            {
+                MessageBox.Show(owner, "即将退出并自动完成软件更新恢复。", "网络配置中心");
+                SetBusy(false);
+                owner.Close();
+                return;
+            }
+            if (code != 3) InvalidatePages();
+            if (p.Index == 2)
+            {
+                await LoadSnapshotsAsync();
+                MessageBox.Show(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code), "网络配置中心");
+            }
+            else MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+        }
+        catch (Exception error)
+        {
+            LogBrokerFailure(error);
+            MessageBox.Show(owner, "恢复未完成，请查看日志与事务记录。", "网络配置中心");
+        }
+        finally
+        {
+            SetBusy(false);
+            await RefreshHomeAndPendingAsync();
+        }
+    }
+
+    void ImportLocalBundle()
+    {
+        if (fixture || busy) return;
+        setupForm.SelectImportTab();
+        setupForm.IsEnabled = true;
+        setupForm.BrowseLocalFile(owner);
+        UpdateApplyEnabled();
+    }
+}

@@ -16,7 +16,12 @@ internal sealed class SnapshotPicker : StackPanel
     internal event Action? SelectionChanged;
     public string RestoreId => Selected is { Valid: true } item ? item.Id : throw new InvalidDataException();
 
-    public SnapshotPicker(Func<IReadOnlyList<SnapshotInfo>> read, Action<string, string> delete, Func<string, bool> confirm)
+    public SnapshotPicker(
+        Func<IReadOnlyList<SnapshotInfo>> read,
+        Action<string, string> delete,
+        Func<string, bool> confirm,
+        IReadOnlyList<SnapshotInfo>? initialItems = null,
+        bool offload = true)
     {
         if (Application.Current?.TryFindResource("DangerOutlineButton") is Style danger) remove.Style = danger;
         AutomationProperties.SetName(list, "可用快照");
@@ -27,10 +32,10 @@ internal sealed class SnapshotPicker : StackPanel
             remove.IsEnabled = Selected is { Valid: true, Protected: false, Default: false };
             SelectionChanged?.Invoke();
         };
-        void Refresh()
+        void Populate(IReadOnlyList<SnapshotInfo> items)
         {
             list.Items.Clear();
-            foreach (var item in read())
+            foreach (var item in items)
             {
                 string kindLabel = item.Kind == "auto" ? "自动快照" : item.Kind == "manual" ? "手动快照" : item.Kind;
                 string status = !item.Valid ? "无法验证" : item.Default ? "首次恢复点（受保护）" : item.Protected ? "当前使用中" : kindLabel;
@@ -41,15 +46,25 @@ internal sealed class SnapshotPicker : StackPanel
             }
             SelectionChanged?.Invoke();
         }
-        remove.Click += (_, _) =>
+        void RefreshSync() => Populate(read());
+        remove.Click += async (_, _) =>
         {
             if (!IsEnabled || !remove.IsEnabled || Selected is not { Valid: true, Protected: false, Default: false } item) return;
             IsEnabled = false;
             try
             {
                 if (!confirm(item.Id)) return;
-                delete(item.Id, item.Id);
-                Refresh();
+                if (offload)
+                {
+                    await Task.Run(() => delete(item.Id, item.Id));
+                    var updated = await Task.Run(read);
+                    Populate(updated);
+                }
+                else
+                {
+                    delete(item.Id, item.Id);
+                    RefreshSync();
+                }
             }
             catch
             {
@@ -58,7 +73,8 @@ internal sealed class SnapshotPicker : StackPanel
             }
             finally { IsEnabled = true; }
         };
-        Refresh();
+        if (initialItems != null) Populate(initialItems);
+        else RefreshSync();
     }
 
     internal static void Verify(LocalStore parent)
@@ -71,7 +87,8 @@ internal sealed class SnapshotPicker : StackPanel
         bool accept = false;
         var picker = new SnapshotPicker(() => { reads++; return vault.List(); },
             (id, confirmation) => { vault.Delete(id, confirmation); writes++; },
-            id => { prompts++; return accept && id == manual; });
+            id => { prompts++; return accept && id == manual; },
+            offload: false);
         void Click() => picker.remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         static void Check(bool ok, int id)
         {

@@ -195,9 +195,18 @@ static partial class MaintenanceChecks
         var staged = queue.StageLocal(Encoding.UTF8.GetBytes(bundle), []);
         Check(staged.Added == 1 && staged.Enabled == 1 && staged.Region != null, "ShareBundle StageLocal roundtrip");
         queue.ConsumeOptional(staged.Token, [], (c, g, l) => Check(l == null && c.Imported != null && g.Single().Id == "home-lan", "ShareBundle consume with null link"));
+        Reject(() => ShareBundle.Import(Encoding.UTF8.GetBytes("{\"format\":\"" + ShareBundle.Format + "\"," + bundle.TrimStart()[1..])), "ShareBundle rejects duplicate format key");
+        Reject(() => ShareBundle.Import(Encoding.UTF8.GetBytes("{\"direct_groups\":[]," + bundle.TrimStart()[1..])), "ShareBundle rejects duplicate direct_groups key");
 
         var qr = QrCode.Encode("http://192.168.1.10:54321/0123456789abcdef/android-clash-meta.yaml");
         Check(qr.GetLength(0) >= 21 && qr.GetLength(0) == qr.GetLength(1) && qr[0, 0] && qr[qr.GetLength(0) - 1, 0], "QR code encodes LAN URL with finder patterns");
+        var qrV1 = QrCode.Encode("hello");
+        var qrV7 = QrCode.Encode(new string('A', 140));
+        var qrV10 = QrCode.Encode(new string('B', 260));
+        Check(qrV1.GetLength(0) == 21 && qrV7.GetLength(0) == 45 && qrV10.GetLength(0) == 57 && qrV7[0, 0] && qrV10[0, 0], "QR code encodes v1, v7, and v10 payloads");
+        Reject(() => QrCode.Encode(new string('X', 300)), "QR code rejects oversized payload");
+        try { QrCode.Encode(""); throw new InvalidOperationException("empty QR accepted"); }
+        catch (ArgumentException) { Check(true, "QR code rejects empty payload"); }
     }
     static async Task Updates(string root)
     {
@@ -322,6 +331,26 @@ static partial class MaintenanceChecks
         Check(slots.State.Count == 10, "U01 silent mock");
         Check(slots.State["NetworkManager.exe"].SequenceEqual("synthetic fixture"u8.ToArray()), "V1-0113 accepted verified payload");
         Check(!slots.State.Keys.Any(path => path.EndsWith(".py") || path.EndsWith(".ps1") || path.Contains("pip")), "V1-0145 no interpreter package installation");
+        var redirectSlots = new Preview.Memory();
+        var objectsFeed = new Downloads(mock: _ => new Handler(r =>
+        {
+            if (r.RequestUri!.AbsolutePath.EndsWith("latest"))
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(Metadata("v3.1.0")) };
+            if (r.RequestUri.Host == "github.com")
+                return new(HttpStatusCode.Found) { Headers = { Location = new Uri("https://objects.githubusercontent.com/fixture" + r.RequestUri.AbsolutePath) } };
+            if (r.RequestUri.Host == "objects.githubusercontent.com")
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(r.RequestUri.AbsolutePath.EndsWith(".sig") ? Sign("v3.1.0") : zip) };
+            return new(HttpStatusCode.NotFound);
+        }));
+        var redirectedInstall = await new Software(objectsFeed, "3.0.0").Background(root, true, expectedKey, redirectSlots, default);
+        Check(redirectedInstall.State == "installed" && redirectSlots.State.Count == 10, "Software.Background allows redirect host objects.githubusercontent.com");
+        var badRedirectSlots = new Preview.Memory();
+        var evilRedirectFeed = new Downloads(mock: _ => new Handler(r =>
+            r.RequestUri!.AbsolutePath.EndsWith("latest")
+                ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(Metadata("v3.1.0")) }
+                : new(HttpStatusCode.Found) { Headers = { Location = new Uri("https://evil.invalid/payload") } }));
+        await Refuse(() => new Software(evilRedirectFeed, "3.0.0").Background(root, true, expectedKey, badRedirectSlots, default), "Software.Background rejects untrusted redirect host");
+        Check(badRedirectSlots.State.Count == 0, "Software.Background writes nothing on untrusted redirect");
         var home = Directory.CreateDirectory(Path.Combine(root, "portable")).FullName;
         var local = new NetworkManager.Core.LocalStore(home);
         Directory.CreateDirectory(Path.Combine(home, "Runtime"));

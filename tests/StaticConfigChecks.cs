@@ -35,6 +35,48 @@ internal static class StaticConfigChecks
             emptyAuto.Sources[0].Profile["proxies"] = new JsonArray(emptyAuto.Sources[0].Profile["proxies"]![1]!.DeepClone());
             bool emptyFrontRejected = ThrowsAny(() => Compiler.Generate(emptyAuto));
             assert(dirOk && emptyRejected && emptyFrontRejected, "V1-0173 only exit has dialer-proxy and empty groups reject");
+            var singleChainGroups = candidate.Document.Rows("proxy-groups").Select(g => g.Str("name")).ToArray();
+            var autoChainGroups = Compiler.Generate(Samples.Input(2)).Document.Rows("proxy-groups").Select(g => g.Str("name")).ToHashSet();
+            assert(singleChainGroups.SequenceEqual([Group]) && autoChainGroups.SetEquals([Front, Group]),
+                "secureMain removes redundant Chain-Exit group from managed chains");
+        }
+
+        // Info pseudo-node filtering in automatic front groups.
+        {
+            var autoInput = Samples.Input(2);
+            var frontSub = autoInput.Sources[0];
+            var baseNode = frontSub.Profile.Rows("proxies").First(p => p.Str("name") != autoInput.Choice.Exit?.Node);
+            JsonObject CloneNode(string name)
+            {
+                var n = baseNode.Copy();
+                n["name"] = name;
+                return n;
+            }
+            string[] realNames = ["SG-01", "JP-01"];
+            string[] pseudoNames = ["\U0001F1E6\U0001F1F1 剩余流量：100.00 GB", "\U0001F1E6\U0001F1F1 距离下次重置剩余：15 天", "\U0001F1E6\U0001F1F1 套餐到期：2099-12-31", "\U0001F1E6\U0001F1F1 官网：example.invalid"];
+            var proxies = new JsonArray();
+            var exitNode = frontSub.Profile.Rows("proxies").Single(p => p.Str("name") == autoInput.Choice.Exit?.Node).Copy();
+            proxies.Add(exitNode);
+            foreach (var name in realNames.Concat(pseudoNames)) proxies.Add(CloneNode(name));
+            var groups = frontSub.Profile["proxy-groups"]!.AsArray();
+            groups[0]!["proxies"] = new JsonArray(realNames.Concat(pseudoNames).Select(n => (JsonNode)n).ToArray());
+            frontSub.Profile["proxies"] = proxies;
+            var resolved = Topology.Resolve(autoInput);
+            var frontGroup = resolved.Source.Rows("proxy-groups").Single(g => g.Str("name") == "Chain-Front-Pinned");
+            var memberNames = frontGroup.Strings("proxies");
+            bool filteredOk = memberNames.SequenceEqual(realNames) &&
+                resolved.Source.Rows("proxies").All(p => !pseudoNames.Contains(p.Str("name")));
+
+            var onlyPseudoInput = Samples.Input(2);
+            var onlySub = onlyPseudoInput.Sources[0];
+            var onlyExit = onlySub.Profile.Rows("proxies").Single(p => p.Str("name") == onlyPseudoInput.Choice.Exit?.Node).Copy();
+            var onlyProxies = new JsonArray(onlyExit);
+            foreach (var name in pseudoNames) onlyProxies.Add(CloneNode(name));
+            onlySub.Profile["proxies"] = onlyProxies;
+            onlySub.Profile["proxy-groups"]![0]!["proxies"] = new JsonArray(pseudoNames.Select(n => (JsonNode)n).ToArray());
+            var fallbackResolved = Topology.Resolve(onlyPseudoInput);
+            bool fallbackOk = fallbackResolved.Source.Rows("proxy-groups").Single(g => g.Str("name") == "Chain-Front-Pinned").Strings("proxies").SequenceEqual(pseudoNames);
+            assert(filteredOk && fallbackOk, "Topology.Resolve filters subscription info pseudo-nodes with safe fallback");
         }
 
         // V1-0176: source node DNS is scoped and type filtered without leaking credentials.
@@ -208,6 +250,129 @@ internal static class StaticConfigChecks
                 freshRows.Single(r => r.Field == "npm代理").Status == "一致";
             bool staleOk = staleRows.All(r => r.Status == "待核实" && r.Before == null);
             assert(freshOk && staleOk, "V1-0583 typed ApplyImpact preview rows");
+        }
+
+        // Batch 4: secureMain strips dangerous keys and sets dns.use-hosts=false while preserving valid integer tun.mtu; Validate rejects them.
+        {
+            var input = Samples.Input(0) with
+            {
+                PreviousScript = """
+                    function main(config) {
+                      config.tun = { mtu: 1400, 'route-exclude-address': ['1.2.3.0/24'], 'route-address': ['0.0.0.0/1'] };
+                      config.hosts = { 'claude.ai': '127.0.0.1' };
+                      config['geo-auto-update'] = true;
+                      config['geo-update-interval'] = 24;
+                      config['geox-url'] = { geoip: 'https://example.invalid/geoip.dat' };
+                      config['sub-rules'] = { bad: [] };
+                      return config;
+                    }
+                    """
+            };
+            var candidate = Compiler.Generate(input);
+            var doc = candidate.Document;
+            var tun = doc.Obj("tun");
+            bool stripped = !doc.ContainsKey("hosts") && !doc.ContainsKey("geo-auto-update") &&
+                !doc.ContainsKey("geo-update-interval") && !doc.ContainsKey("geox-url") &&
+                !doc.ContainsKey("sub-rules") && !tun.ContainsKey("route-exclude-address") &&
+                !tun.ContainsKey("route-address") && doc.Obj("dns")["use-hosts"]?.GetValue<bool>() == false &&
+                tun["mtu"]?.GetValue<int>() == 1400;
+
+            var nonIntMtuInput = Samples.Input(0) with
+            {
+                PreviousScript = "function main(config) { config.tun = { mtu: '1400' }; return config; }"
+            };
+            bool badMtuDropped = !Compiler.Generate(nonIntMtuInput).Document.Obj("tun").ContainsKey("mtu");
+
+            var profile = Topology.Resolve(input);
+            var data = Networks.Build(input, profile, []);
+            bool rejectsAll = true;
+            foreach (var mutate in new Action<JsonObject>[]
+            {
+                d => d.Obj("tun")["route-exclude-address"] = new JsonArray("1.2.3.0/24"),
+                d => d.Obj("tun")["route-address"] = new JsonArray("0.0.0.0/1"),
+                d => d["hosts"] = new JsonObject { ["claude.ai"] = "127.0.0.1" },
+                d => d["geo-auto-update"] = true,
+                d => d["geox-url"] = new JsonObject { ["geoip"] = "https://example.invalid/geoip.dat" },
+                d => d["sub-rules"] = new JsonObject(),
+                d => d.Obj("dns")["use-hosts"] = true
+            })
+            {
+                var bad = doc.Copy();
+                mutate(bad);
+                if (!Throws<InvalidDataException>(() => Compiler.Validate(bad, profile, data))) rejectsAll = false;
+            }
+            assert(stripped && badMtuDropped && rejectsAll, "secureMain strips injected dangerous keys, keeps integer tun.mtu, and Validate rejects them");
+        }
+
+        // Batch 4: Networks.Net throws InvalidDataException (not FormatException/OverflowException) on malformed IP/CIDR.
+        {
+            string[] malformed = ["192.168.1", "abc", "192.168.1.0/xx", "192.168.1.0/999", "192.168.1.0/0", "192.168.1.0/33"];
+            bool allInvalidData = malformed.All(s => Throws<InvalidDataException>(() => Networks.Net(s)));
+            bool validOk = Networks.Net("192.168.1.5/24").ToString() == "192.168.1.0/24";
+            assert(allInvalidData && validOk, "Networks.Net throws InvalidDataException on malformed IP/CIDR");
+        }
+
+        // Batch 4: Topology.Resolve skips non-DoH proxy-server-nameserver entries and falls back to domestic DoH.
+        {
+            var input = Samples.Input(1);
+            input.Sources[0].Profile["dns"] = new JsonObject
+            {
+                ["proxy-server-nameserver"] = new JsonArray("223.5.5.5", "system", "dhcp://system")
+            };
+            var resolved = Topology.Resolve(input);
+            var fallback = resolved.Source.Obj("dns").Obj("proxy-server-nameserver-policy").Strings("first.invalid");
+            bool fallbackOk = fallback.Length == 2 &&
+                fallback[0].StartsWith("https://223.5.5.5/dns-query#DIRECT&", StringComparison.Ordinal) &&
+                fallback[1].StartsWith("https://223.6.6.6/dns-query#DIRECT&", StringComparison.Ordinal) &&
+                fallback.All(s => s.Contains("disable-qtype-64=true") && s.Contains("disable-qtype-65=true"));
+            var compiled = Compiler.Generate(input);
+
+            var mixedInput = Samples.Input(1);
+            mixedInput.Sources[0].Profile["dns"] = new JsonObject
+            {
+                ["proxy-server-nameserver"] = new JsonArray("223.5.5.5", "system", "https://1.12.12.12/dns-query", "dhcp://system")
+            };
+            var mixedPolicy = Topology.Resolve(mixedInput).Source.Obj("dns").Obj("proxy-server-nameserver-policy").Strings("first.invalid");
+            bool mixedOk = mixedPolicy.Length == 1 && mixedPolicy[0].StartsWith("https://1.12.12.12/dns-query#DIRECT&", StringComparison.Ordinal);
+            assert(fallbackOk && compiled.Document.Obj("dns").Obj("proxy-server-nameserver-policy").ContainsKey("first.invalid") && mixedOk,
+                "Topology.Resolve skips non-DoH proxy-server-nameserver entries and falls back to domestic DoH");
+        }
+
+        // Batch 4: YamlCodec scientific-notation float round-trip.
+        {
+            var parsed = YamlCodec.Load("value: 1e-7\n");
+            var roundtrip = YamlCodec.Load(YamlCodec.Dump(parsed));
+            bool ok = Math.Abs(parsed["value"]!.GetValue<double>() - 1e-7) < 1e-15 &&
+                JsonNode.DeepEquals(parsed, roundtrip);
+            assert(ok, "YamlCodec round-trips scientific-notation floats");
+        }
+
+        // Batch 4: Compiler.Generate wraps user PreviousScript declaring const/let main without reassignment error.
+        {
+            var constInput = Samples.Input(0) with
+            {
+                PreviousScript = "const main = (config) => { config.extra = 1; return config; };"
+            };
+            var constCand = Compiler.Generate(constInput);
+            var letInput = Samples.Input(0) with
+            {
+                PreviousScript = "let main = (config) => { config.extra = 2; return config; };"
+            };
+            var letCand = Compiler.Generate(letInput);
+            assert(constCand.Document["extra"]?.GetValue<int>() == 1 && letCand.Document["extra"]?.GetValue<int>() == 2,
+                "Compiler.Wrap handles const/let main declarations in PreviousScript");
+        }
+
+        // Batch 4: Regions.Infer cases and NG/KE/MA catalog entries.
+        {
+            bool inferOk = Regions.Infer("Fukuoka-JP") == "JP" &&
+                Regions.Infer("Busan-01") == null &&
+                Regions.Infer("Singapore - No Limit") == "SG" &&
+                Regions.Infer("Lagos-NG") == "NG" &&
+                Regions.Infer("Nairobi-KE") == "KE" &&
+                Regions.Infer("Casablanca-MA") == "MA";
+            bool catalogOk = new[] { "NG", "KE", "MA" }.All(code => Regions.Resolve(code)["known"]?.GetValue<bool>() == true);
+            assert(inferOk && catalogOk, "Regions.Infer handles JP/null/SG and recognizes NG/KE/MA from catalog.json");
         }
     }
 

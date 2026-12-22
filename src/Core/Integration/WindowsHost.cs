@@ -369,7 +369,9 @@ public static class WindowsHost
             var probe = new Request(msg.Choice!, image.Sources(msg.Choice!), new([], [], [], []), image.Effective, image.Previous(uid));
             _ = Topology.Resolve(probe);
             _ = LanCache.Read(view.Root, probe);
-            var rules = await Bundle.Fetch(http.Rules, default);
+            Bundle rules;
+            try { rules = await Bundle.Fetch(http.Rules, default); }
+            catch (InvalidDataException) { return 15; }
             var request = probe with { Rules = rules.Lists };
             region = Topology.Resolve(request).RegionHint;
             args = new(request, uid, Origins: rules.Sources);
@@ -411,11 +413,22 @@ public static class WindowsHost
                 guard["Pid"]!.GetValue<int>() == msg.Parent.Pid && guard["Birth"]!.GetValue<long>() == msg.Parent.Birth &&
                 guard.Str("phase") == "preparing" && msg.Parent.Alive());
             await ready();
+            static bool Transient(IOException ex) => (ex.HResult & 0xFFFF) is 32 or 33;
             while (msg.Parent.Alive())
             {
                 await Task.Delay(100);
-                if (!Files.Exists(path)) return 0;
-                guard = Files.Read(path);
+                try
+                {
+                    if (!Files.Exists(path)) return 0;
+                    guard = Files.Read(path);
+                }
+                catch (FileNotFoundException)
+                {
+                    if (!Files.Exists(path)) return 0;
+                    continue;
+                }
+                catch (IOException ex) when (Transient(ex)) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
                 if (guard.Str("token") != token.ToString("N")) return 0;
                 if (guard.Str("phase") is not ("preparing" or "armed")) break;
                 if (!SnapshotVault.Expired(guard, Environment.TickCount64)) continue;
@@ -425,7 +438,17 @@ public static class WindowsHost
             if (msg.Mode == HostMode.Reconfigure)
             {
                 var nested = Files.Child(root, "nested-firewall.json");
-                if (!SpinWait.SpinUntil(() => !Files.Exists(nested), TimeSpan.FromSeconds(130))) return 8;
+                if (!SpinWait.SpinUntil(() =>
+                {
+                    try
+                    {
+                        if (!Files.Exists(nested)) return true;
+                        return Files.Read(nested).Str("phase") == "failed";
+                    }
+                    catch (FileNotFoundException) { return !Files.Exists(nested); }
+                    catch (IOException ex) when (Transient(ex)) { return false; }
+                    catch (UnauthorizedAccessException) { return false; }
+                }, TimeSpan.FromSeconds(145))) return 8;
             }
             return await watcher.Watch(token, rescue) == Verdict.RetryRequired ? 8 : 0;
         }
@@ -469,11 +492,13 @@ public static class WindowsHost
         var result = await operations.Execute(msg.Action!, args, default);
         if (result.Publication is { } publication)
         {
-            if (publication.FirewallOnly) return 10;
             if (publication.NeedsRecovery) return publication.Committed ? 12 : 11;
+            if (publication.FirewallOnly) return 10;
             if (publication.Committed && !publication.ClientRestored) return 13;
         }
         if (msg.Action!.Action == Operation.UpdateRules && result.Reference != null) return 9;
+        if (msg.Action!.Action == Operation.Audit && !result.Completed) return 16;
+        if (msg.Action!.Action == Operation.Verify && !result.Completed) return 17;
         return !result.Completed ? 1 : result.Accepted == false ? 4 : result.Synced == false ? 6 : 0;
     }
     static FileStream Lock(string root) => new(Files.Child(root, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -488,7 +513,10 @@ public static class WindowsHost
                 {
                     case RescueAction.FirewallOnly:
                     case RescueAction.EmergencyFirewall: return client.Run(RescueAction.FirewallOnly, original, limit);
-                    case RescueAction.Restore: return vault.Value.RescueOriginal(original, restore);
+                    case RescueAction.Restore:
+                        using (var timer = new CancellationTokenSource(limit))
+                        using (restore.UseCancellation(timer.Token))
+                            return vault.Value.RescueOriginal(original, restore);
                     case RescueAction.RestartCurrent:
                         if (!CoreService.Running) CoreService.Change(true, limit);
                         return restore.ReloadCurrent(limit);

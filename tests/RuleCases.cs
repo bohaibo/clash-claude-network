@@ -42,6 +42,28 @@ static partial class MaintenanceChecks
                     oversized ? "V1-0642 oversize" : "V1-0640 retry bound");
             }
         }
+        {
+            var viaOrder = new List<int?>();
+            var fallbackHttp = new Downloads(7897, port => new Handler(_ =>
+            {
+                viaOrder.Add(port);
+                if (port == null) throw new HttpRequestException("direct failed");
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("payload: ['10.0.0.0/8']") };
+            }));
+            var fetched = await fallbackHttp.Rules(uri, default);
+            Check(viaOrder.SequenceEqual([null, 7897]) && Encoding.UTF8.GetString(fetched).Contains("10.0.0.0/8"),
+                "rules fallback switches to proxy on first direct failure");
+        }
+        await Refuse(() => Bundle.Fetch((_, _) => throw new InvalidDataException("下载超时"), default),
+            "bundle fetch wraps download failure cleanly");
+        using (var callerStop = new CancellationTokenSource())
+        {
+            callerStop.Cancel();
+            bool propagated = false;
+            try { await Bundle.Fetch(Preview.Source, callerStop.Token); }
+            catch (OperationCanceledException) { propagated = true; }
+            Check(propagated, "bundle fetch propagates caller cancellation");
+        }
         foreach (var invalid in new object?[] { "*", "+.com", "+.net", "*.example.cn", "+.douban.*", "example.cn,DIRECT", "https://example.cn", "a..cn", true, null, new { }, " a.cn" })
         {
             // Preserve the valid list size so the minimum count cannot mask a bad entry.

@@ -56,11 +56,14 @@ public sealed partial class SnapshotVault
         }
         catch
         {
-            if (previous == null) File.Delete(Plan); else Atomic(Plan, previous);
-            if (oldStamp == null) File.Delete(applied); else Atomic(applied, oldStamp);
+            try { if (previous == null) AtomicReplacement.Retry(() => { if (File.Exists(Plan)) File.Delete(Plan); }); else Atomic(Plan, previous); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            try { if (oldStamp == null) AtomicReplacement.Retry(() => { if (File.Exists(applied)) File.Delete(applied); }); else Atomic(applied, oldStamp); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
             if (appliedRules != null)
             {
-                if (oldAppliedRules == null) File.Delete(appliedRulesPath); else Atomic(appliedRulesPath, oldAppliedRules);
+                try { if (oldAppliedRules == null) AtomicReplacement.Retry(() => { if (File.Exists(appliedRulesPath)) File.Delete(appliedRulesPath); }); else Atomic(appliedRulesPath, oldAppliedRules); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
             }
             throw;
         }

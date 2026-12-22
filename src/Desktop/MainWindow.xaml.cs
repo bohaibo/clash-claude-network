@@ -32,13 +32,14 @@ public partial class MainWindow : Window
         bypass=new BypassService(LiveGroups ? data.Root : new LocalStore(Path.Combine(data.Root,smoke?"editor-"+Guid.NewGuid().ToString("N"):"editor")).Root);
         diagnostics=new NetworkManager.Core.Diagnostics.Lab(smoke ? new LocalStore(Path.Combine(data.Root,"diagnostics-check-"+Guid.NewGuid().ToString("N"))) : data);
         InitializeComponent();
+        MinHeight = 520;
         if (HostProtocol.Live && !smoke)
         {
             Title="网络配置中心";
             Width=1080;
             Height=740;
             MinWidth=880;
-            MinHeight=620;
+            MinHeight=520;
             PreviewShell.Visibility=Visibility.Collapsed;
             liveWorkspace=new LiveWorkspace(this, data);
             LiveHost.Content=liveWorkspace;
@@ -330,7 +331,27 @@ public partial class MainWindow : Window
     private async void CheckNow(object sender, RoutedEventArgs args) => await RunInspection();
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (busy || liveWorkspace?.IsBusy == true) { e.Cancel = true; Result.Text = "正在运行，请稍后关闭"; }
+        if (liveWorkspace != null)
+        {
+            if (liveWorkspace.IsBusy)
+            {
+                e.Cancel = true;
+                liveWorkspace.NotifyBusyCloseBlocked();
+                return;
+            }
+            if (liveWorkspace.HasUnsavedBypassDrafts &&
+                MessageBox.Show(this, "临时直连有未保存的修改，确定关闭窗口并放弃修改吗？", Title,
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
+        else if (busy)
+        {
+            e.Cancel = true;
+            Result.Text = "正在运行，请稍后关闭";
+        }
         base.OnClosing(e);
     }
 

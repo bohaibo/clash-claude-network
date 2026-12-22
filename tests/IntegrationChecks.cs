@@ -597,6 +597,32 @@ internal static class IntegrationChecks
             Test(timedOut && sw.Elapsed.TotalSeconds < 12 && grandchildPid != null && grandchildExited &&
                 outText.Contains("fixture-output") && errText.Contains("fixture-error"), "V1-1167 timeout stops inherited child process");
         }
+        {
+            // Offline parity check for MachinePolicies empty ExtensionInstallForcelist cleanup (never touches real HKLM).
+            var mockReg = new Registry();
+            var pol = BrowserPolicy.Capture(mockReg, false);
+            var ext = BrowserPolicy.Capture(mockReg, true);
+            string chromeForce = ext["entries"]![0]!["path"]!.ToString();
+            string edgeForce = ext["entries"]![1]!["path"]!.ToString();
+            BrowserPolicy.Change(mockReg, pol, ext, false);
+            Test(mockReg.Read(chromeForce).Count == 1 && mockReg.Read(edgeForce).Count == 1,
+                "ExtensionInstallForcelist populated on apply (fake registry)");
+            BrowserPolicy.Change(mockReg, pol, ext, true);
+            static bool WouldDeleteEmpty(string path, Dictionary<string, JsonObject> values) =>
+                path.EndsWith(@"\ExtensionInstallForcelist", StringComparison.OrdinalIgnoreCase) && values.Count == 0;
+            Test(WouldDeleteEmpty(chromeForce, mockReg.Read(chromeForce)) && WouldDeleteEmpty(edgeForce, mockReg.Read(edgeForce)),
+                "ExtensionInstallForcelist empty after restore qualifies for empty-subkey cleanup");
+
+            // With an unrelated pre-existing slot, the subkey remains non-empty and must not be deleted.
+            var keepReg = new Registry();
+            keepReg.Read(chromeForce)["1"] = new JsonObject { ["exists"] = true, ["kind"] = 1, ["value"] = "unrelated" };
+            var keepPol = BrowserPolicy.Capture(keepReg, false);
+            var keepExt = BrowserPolicy.Capture(keepReg, true);
+            BrowserPolicy.Change(keepReg, keepPol, keepExt, false);
+            BrowserPolicy.Change(keepReg, keepPol, keepExt, true);
+            Test(!WouldDeleteEmpty(chromeForce, keepReg.Read(chromeForce)) && keepReg.Read(chromeForce).Count == 1,
+                "ExtensionInstallForcelist with unrelated slot stays non-empty after restore");
+        }
         Console.WriteLine($"{count} integration checks passed.");
     }
 }

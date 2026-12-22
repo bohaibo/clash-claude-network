@@ -32,10 +32,16 @@ internal static class Networks
     internal static IPNetwork Net(string s, bool strict = false)
     {
         var fields = s.Split('/');
-        var address = IPAddress.Parse(fields[0]);
-        Need(!fields[0].Contains('%') && fields.Length <= 2 && (address.AddressFamily != AddressFamily.InterNetwork || fields[0] == address.ToString()));
-        var bytes = address.GetAddressBytes();
-        int prefix = fields.Length == 2 ? int.Parse(fields[1], System.Globalization.NumberStyles.None) : bytes.Length * 8;
+        var okAddr = IPAddress.TryParse(fields[0], out var address);
+        Need(okAddr && !fields[0].Contains('%') && fields.Length <= 2
+            && (address!.AddressFamily != AddressFamily.InterNetwork || fields[0] == address.ToString()), "IPv4 或 CIDR 格式无效");
+        var bytes = address!.GetAddressBytes();
+        int prefix = bytes.Length * 8;
+        if (fields.Length == 2)
+        {
+            var okPrefix = int.TryParse(fields[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out prefix);
+            Need(okPrefix, "IPv4 或 CIDR 格式无效");
+        }
         Need(prefix > 0 && prefix <= bytes.Length * 8, "禁止全网段或无效前缀");
         for (int i = prefix; i < bytes.Length * 8; i++) bytes[i / 8] &= (byte)~(128 >> (i % 8));
         var net = new IPNetwork(new IPAddress(bytes), prefix);
@@ -107,7 +113,9 @@ internal static class Networks
         {
             var key = provider.Str("path");
             Need(!Path.IsPathRooted(key) && !key.Replace('\\', '/').Split('/').Contains(".."));
-            payload = request.Cache?.GetValueOrDefault(key) ?? throw new InvalidDataException("缺少已审核的局域网缓存");
+            var found = request.Cache?.GetValueOrDefault(key);
+            Need(found != null, "缺少已审核的局域网缓存");
+            payload = found!;
         }
         var items = new List<string>();
         foreach (var v in payload)

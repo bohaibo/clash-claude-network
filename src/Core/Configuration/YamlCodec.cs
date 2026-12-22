@@ -69,12 +69,15 @@ public static class YamlCodec
                     case "no": case "off": case "false": return false;
                 }
                 if (long.TryParse(val, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer)) return integer is >= int.MinValue and <= int.MaxValue ? JsonValue.Create((int)integer) : JsonValue.Create(integer);
-                if (val.Contains('.') && double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d)) return d;
+                if ((val.Contains('.') || val.Contains('e') || val.Contains('E'))
+                    && val.Length > 0 && !char.IsWhiteSpace(val[0]) && !char.IsWhiteSpace(val[^1])
+                    && double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
+                    && double.IsFinite(d)) return d;
                 return val;
             }
             return ConvertNode(stream.Documents[0].RootNode, 0)!.AsObject();
         }
-        catch (Exception e) when (e is not OutOfMemoryException) { throw new InvalidDataException("YAML 无效，未输出原文"); }
+        catch (Exception e) when (e is not OutOfMemoryException) { Need(false, "YAML 无效，未输出原文"); throw; }
     }
 
     public static string Dump(JsonObject document)

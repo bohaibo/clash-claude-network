@@ -12,7 +12,18 @@ internal sealed class WindowsRestore(LocalStore store, EnvironmentView original,
     Action<ImageId> restartCore) : IRestoreTarget, IRuntimeWait
 {
     readonly WindowsClient client = new(original.Root, store, original.Core);
+    readonly AsyncLocal<CancellationToken> activeStop = new();
     Dictionary<string, byte[]>? last;
+    internal IDisposable UseCancellation(CancellationToken stop)
+    {
+        var previous = activeStop.Value;
+        activeStop.Value = stop;
+        return new Scope(this, previous);
+    }
+    sealed class Scope(WindowsRestore owner, CancellationToken previous) : IDisposable
+    {
+        public void Dispose() => owner.activeStop.Value = previous;
+    }
     public IReadOnlyDictionary<string, byte[]> ReadClient() => last = client.Read();
     public long Milliseconds => Environment.TickCount64;
     public void Delay(int ms) => Thread.Sleep(ms);
@@ -50,7 +61,9 @@ internal sealed class WindowsRestore(LocalStore store, EnvironmentView original,
         return group.Strings("proxies").SequenceEqual([node]) && config.Str("mode") == "rule" && config.Str("find-process-mode") == "strict" &&
             overseas >= 0 && domestic > overseas && rules.Last() == "MATCH," + Group;
     }
-    public bool Perform(Step step, Verified point, string? name, byte[]? payload)
+    public bool Perform(Step step, Verified point, string? name, byte[]? payload) =>
+        Perform(step, point, name, payload, activeStop.Value);
+    public bool Perform(Step step, Verified point, string? name, byte[]? payload, CancellationToken stop)
     {
         string folder = Files.Child(store.Root, "snapshots/" + Files.Leaf(point.Id));
         var record = point.Records;
@@ -65,7 +78,7 @@ internal sealed class WindowsRestore(LocalStore store, EnvironmentView original,
                 return true;
             case Step.ApplicationProxies: ApplicationProxies.Apply(point, true); return true;
             case Step.StopClient:
-                if (original.Desktop != null) WindowsClient.Stop(original.Desktop, default).GetAwaiter().GetResult();
+                if (original.Desktop != null) WindowsClient.Stop(original.Desktop, stop).GetAwaiter().GetResult();
                 return WindowsClient.Desktop() == null;
             case Step.Write:
             case Step.Remove:
@@ -82,7 +95,7 @@ internal sealed class WindowsRestore(LocalStore store, EnvironmentView original,
             case Step.ConfirmRuntime: return true;
             default:
                 var operation = step == Step.Firewall ? NativeStep.Rollback : Enum.Parse<NativeStep>(step.ToString());
-                WindowsSystem.Run(operation, folder, original.Core.Path, "SG", default).GetAwaiter().GetResult();
+                WindowsSystem.Run(operation, folder, original.Core.Path, "SG", stop).GetAwaiter().GetResult();
                 return true;
         }
     }

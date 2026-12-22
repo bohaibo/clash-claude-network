@@ -21,15 +21,22 @@ public sealed record Bundle(Lists Lists, Origin[] Sources)
     public static async Task<Bundle> Fetch(Func<Uri, CancellationToken, Task<byte[]>> read, CancellationToken stop)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromSeconds(45));
-        var rows = await Task.WhenAll(Names.Select(async (name, i) =>
+        limit.CancelAfter(TimeSpan.FromSeconds(90));
+        try
         {
-            string url = Root + name + ".txt";
-            var bytes = await read(new Uri(url), limit.Token).WaitAsync(limit.Token);
-            var values = Parse(i, bytes);
-            return (values, source: new Origin(url, Files.Hash(bytes), values.Length));
-        }));
-        return new(new(rows[0].values, rows[1].values, rows[2].values, rows[3].values), rows.Select(r => r.source).ToArray());
+            var rows = await Task.WhenAll(Names.Select(async (name, i) =>
+            {
+                string url = Root + name + ".txt";
+                var bytes = await read(new Uri(url), limit.Token).WaitAsync(limit.Token);
+                var values = Parse(i, bytes);
+                return (values, source: new Origin(url, Files.Hash(bytes), values.Length));
+            }));
+            return new(new(rows[0].values, rows[1].values, rows[2].values, rows[3].values), rows.Select(r => r.source).ToArray());
+        }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested && limit.IsCancellationRequested)
+        {
+            throw new InvalidDataException("规则下载超时，请检查网络连接与代理状态后重试");
+        }
     }
 
     public static string[] Parse(int index, byte[] bytes)

@@ -84,17 +84,38 @@ public sealed class DrillStore(string root, IDrillHost host)
         string folder = Folder(request.Id);
         Directory.CreateDirectory(folder);
         var record = new GuardRecord(request.Id, kind, host.Revision, Files.Hash(original), core, Digest(host.Installation));
-        Files.Atomic(At(folder, "runtime.before"), original, false);
-        Files.Save(At(folder, "guard.json"), record, false);
-        host.StartWatch(request);
-        Need(host.Watch(request.Id) == WatchState.Ready);
-        Validate(record, original);
-        Need(host.Observe() == core && host.ActiveMatches(original));
-        stop.ThrowIfCancellationRequested();
-        using var worker = new FileStream(At(folder, "worker.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
-        Mark(folder, "ready");
-        Mark(folder, "armed");
+        bool armed = false;
+        FileStream? worker = null;
+        try
+        {
+            Files.Atomic(At(folder, "runtime.before"), original, false);
+            Files.Save(At(folder, "guard.json"), record, false);
+            host.StartWatch(request);
+            Need(host.Watch(request.Id) == WatchState.Ready);
+            Validate(record, original);
+            Need(host.Observe() == core && host.ActiveMatches(original));
+            stop.ThrowIfCancellationRequested();
+            worker = new FileStream(At(folder, "worker.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Mark(folder, "ready");
+            Mark(folder, "armed");
+            armed = true;
+        }
+        catch
+        {
+            worker?.Dispose();
+            if (!armed)
+            {
+                try
+                {
+                    var before = At(folder, "runtime.before");
+                    if (Files.Exists(before)) AtomicReplacement.Retry(() => File.Delete(before));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            throw;
+        }
         bool passed = false;
+        using (worker)
         try
         {
             host.Apply(request);
@@ -228,6 +249,7 @@ public sealed class DrillStore(string root, IDrillHost host)
             Files.Save(path, new { success = false, manual, automatic });
             throw;
         }
-        File.Delete(At(folder, "runtime.before"));
+        try { AtomicReplacement.Retry(() => File.Delete(At(folder, "runtime.before"))); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }

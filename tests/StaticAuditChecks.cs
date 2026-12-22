@@ -233,5 +233,94 @@ internal static class StaticAuditChecks
             assert(fw.Failed == Stage.FirewallBefore && tun.Failed == Stage.TunOff && core.Failed == Stage.CoreExit,
                 "V1-1161 typed failed stage enum independent of text");
         }
+
+        // Batch 4: Connectivity.Udp and AuditRun.Passed reject an earlier confirmed unpinned UDP leak.
+        {
+            var inner = new Fixture(Example.Normal);
+            var leakProbe = new UnpinnedFirstStunProbes(inner);
+            var attempts = new List<Trial>();
+            bool udpOk = new Connectivity(leakProbe, inner.Plan).Udp("11.22.33.55", attempts, out _);
+            bool udpStopped = !udpOk && leakProbe.Calls == 1 && attempts.Count == 1 &&
+                attempts[0] is { Status: Wire.Connected, Routed: false };
+
+            var validRun = new Audit(Mk(root, "batch4-udp-leak"), inner, inner.Plan, true).Run(false);
+            var connReport = validRun.Reports.Single();
+            var leakedNet = connReport.Network! with
+            {
+                Attempts = [new Trial("stun.l.google.com", 19302, Wire.Connected, false, false), .. connReport.Network.Attempts]
+            };
+            var leakedRun = validRun with { Reports = [connReport with { Network = leakedNet }] };
+            bool passedBefore = validRun.Passed(inner.Revision, Audit.Version, true);
+            bool rejectedLeak = !leakedRun.Passed(inner.Revision, Audit.Version, true);
+            assert(udpStopped && passedBefore && rejectedLeak,
+                "Connectivity.Udp and AuditRun.Passed reject earlier confirmed unpinned UDP leak");
+        }
+
+        // Batch 4: Health.Package rejects stale audit runs (mismatched revision / old AppliedAt) as 未核实 and includes ipv6-recheck.
+        {
+            var h = new Fixture(Example.Normal);
+            var fullRun = new Audit(Mk(root, "batch4-health-stale"), h, h.Plan, true).Run(true, true);
+            static Dictionary<string, string> ReadStages(byte[] zipBytes)
+            {
+                using var zip = new ZipArchive(new MemoryStream(zipBytes));
+                using var doc = JsonDocument.Parse(zip.GetEntry("diagnostics.json")!.Open());
+                return doc.RootElement.GetProperty("stages").EnumerateArray()
+                    .ToDictionary(e => e.GetProperty("name").GetString()!, e => e.GetProperty("status").GetString()!);
+            }
+            var checkNow = fullRun.At.AddSeconds(1);
+            var freshStages = ReadStages(Health.Package(new(true, true, checkNow, fullRun.At.AddMinutes(-1), fullRun.Revision, true, [], new(), fullRun), checkNow));
+            var badRevStages = ReadStages(Health.Package(new(true, true, checkNow, fullRun.At.AddMinutes(-1), new string('f', 64), true, [], new(), fullRun), checkNow));
+            var oldAtStages = ReadStages(Health.Package(new(true, true, checkNow, fullRun.At.AddMinutes(5), fullRun.Revision, true, [], new(), fullRun), checkNow));
+            assert(freshStages.TryGetValue("ipv6-recheck", out var ipv6Ok) && ipv6Ok == "通过" &&
+                badRevStages.ContainsKey("ipv6-recheck") && badRevStages.Values.All(v => v == "未核实") &&
+                oldAtStages.ContainsKey("ipv6-recheck") && oldAtStages.Values.All(v => v == "未核实"),
+                "Health.Package marks stale/mismatched audit runs as 未核实 and includes ipv6-recheck");
+        }
+
+        // Batch 4: concurrent LocalFile.Read + LocalFile.Append succeed without sharing violation.
+        {
+            var logPath = Path.Combine(Mk(root, "batch4-localfile"), "events.log");
+            File.WriteAllBytes(logPath, "hello\n"u8.ToArray());
+            string readWhileAppending;
+            using (var app = LocalFile.Append(logPath))
+            {
+                var line = "world\n"u8.ToArray();
+                app.Write(line);
+                app.Flush();
+                readWhileAppending = Encoding.UTF8.GetString(LocalFile.Read(logPath, 4096));
+            }
+            string readFromOpenStream;
+            using (var reader = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                using (var app = LocalFile.Append(logPath))
+                {
+                    app.Write("!\n"u8);
+                    app.Flush();
+                }
+                using var sr = new StreamReader(reader, Encoding.UTF8, leaveOpen: true);
+                readFromOpenStream = sr.ReadToEnd();
+            }
+            assert(readWhileAppending == "hello\nworld\n" && readFromOpenStream == "hello\nworld\n!\n",
+                "Concurrent LocalFile.Read and LocalFile.Append succeed without sharing violation");
+        }
+    }
+
+    sealed class UnpinnedFirstStunProbes(Fixture inner) : IProbes
+    {
+        public int Calls;
+        public Live Runtime() => inner.Runtime();
+        public Web Http(string host, string? lookup = null) => inner.Http(host, lookup);
+        public DnsReply Query(string server, string host, int kind, bool tcp, string? source) => inner.Query(server, host, kind, tcp, source);
+        public Datagram Stun(string host, int port)
+        {
+            Calls++;
+            var d = inner.Stun(host, port);
+            if (Calls == 1)
+                return d with { Routes = [d.Routes[0] with { Chain = ["DIRECT"] }] };
+            return d;
+        }
+        public ToolAttempt Tool(bool git, IReadOnlyDictionary<string, string> environment, TimeSpan timeout) => inner.Tool(git, environment, timeout);
+        public (bool Docker, bool Wsl) Workloads() => inner.Workloads();
+        public void Wait(TimeSpan duration) => inner.Wait(duration);
     }
 }

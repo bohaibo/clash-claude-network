@@ -99,7 +99,8 @@ public sealed class JobHistory(string root)
         var finished = DateTimeOffset.UtcNow;
         string state = cancelled ? "cancelled" : success ? "success" : "failed";
         var dir = Files.Child(logs.Folder(FolderKind.Jobs), id.ToString("N"));
-        Write(id, new { type = "end", state, finished });
+        try { Write(id, new { type = "end", state, finished }); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         Files.Save(Files.Child(dir, "status.json"), new { state, finished });
         Files.Save(Files.Child(dir, "job.json"), job with { Finished = finished, Heartbeat = finished, EndEvent = true, Exit = success ? 0 : 1, Cancelled = cancelled });
     }

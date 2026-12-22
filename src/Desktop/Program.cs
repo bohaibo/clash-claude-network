@@ -23,7 +23,32 @@ internal static class Program
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int processId);
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
     [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
-    public const string Version = "3.0.2";
+    public static readonly string Version = ResolveVersion();
+    static string ResolveVersion()
+    {
+        var raw = typeof(Program).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        var trimmed = raw?.Split('+')[0].Trim();
+        return string.IsNullOrEmpty(trimmed) ? "3.0.3" : trimmed;
+    }
+
+    internal static string FormatFailure(Exception error)
+    {
+        var frames = new StackTrace(error, false).GetFrames()
+            .Where(f => f.GetMethod()?.DeclaringType?.Namespace?.StartsWith("NetworkManager", StringComparison.Ordinal) == true)
+            .Select(f => f.GetMethod()!.DeclaringType!.Name + "." + f.GetMethod()!.Name + ":" + f.GetILOffset())
+            .Take(12)
+            .ToArray();
+        return JsonSerializer.Serialize(new { Time = DateTimeOffset.UtcNow, Error = error.GetType().Name, error.HResult, Frames = frames });
+    }
+
+    internal static void RecordFailure(LocalStore store, string fileName, Exception error)
+    {
+        try { store.Save(fileName, Encoding.UTF8.GetBytes(FormatFailure(error))); }
+        catch { /* Diagnostic failures must not interfere with recovery. */ }
+    }
     static readonly SingleFlight<Check> Current = new();
 
     internal static Task<Check> Inspect(LocalStore data) => Current.Start(async () =>
@@ -133,15 +158,7 @@ internal static class Program
         {
             if (HostProtocol.Live && args is ["--local-worker", _, _])
             {
-                try
-                {
-                    var store = new LocalStore(AppContext.BaseDirectory);
-                    var frames = new StackTrace(ex, false).GetFrames()
-                        .Where(f => f.GetMethod()?.DeclaringType?.Namespace?.StartsWith("NetworkManager", StringComparison.Ordinal) == true)
-                        .Select(f => f.GetMethod()!.DeclaringType!.Name + "." + f.GetMethod()!.Name + ":" + f.GetILOffset()).Take(12).ToArray();
-                    store.Save("worker-failure.json", JsonSerializer.SerializeToUtf8Bytes(new
-                        { Time = DateTimeOffset.UtcNow, Error = ex.GetType().Name, ex.HResult, Frames = frames }));
-                }
+                try { RecordFailure(new LocalStore(AppContext.BaseDirectory), "worker-failure.json", ex); }
                 catch { /* Diagnostic failures must not interfere with recovery. */ }
             }
             data?.Log(EventCode.Failure);

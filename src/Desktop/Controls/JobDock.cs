@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using NetworkManager.Core;
@@ -25,6 +26,7 @@ internal sealed class JobDock : StackPanel
     {
         Visibility = Visibility.Collapsed;
         Margin = new Thickness(24, 0, 24, 16);
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         events.Content = lines;
         log.Content = output;
         more.Content = log;

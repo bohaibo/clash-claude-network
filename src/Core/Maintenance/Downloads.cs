@@ -44,38 +44,51 @@ public sealed record GistLink
 
 public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? mock = null)
 {
-    HttpMessageHandler Handler(int? via) => mock?.Invoke(via) ?? new HttpClientHandler
+    HttpMessageHandler Handler(int? via) => mock?.Invoke(via) ?? new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
-        UseDefaultCredentials = false,
         UseProxy = via != null,
-        Proxy = via == null ? null : new WebProxy("http://127.0.0.1:" + via)
+        Proxy = via == null ? null : new WebProxy("http://127.0.0.1:" + via),
+        ConnectTimeout = TimeSpan.FromSeconds(10)
     };
     public Task<byte[]> Gist(GistLink link, string name, CancellationToken stop = default)
     {
         Need(name is GistLink.Android or GistLink.Private or GistLink.Direct);
         return Read(link.Raw(name), u => link.Allowed(u, name), name == GistLink.Private ? PrivateSync.Limit : 4_000_000, 45, stop);
     }
+    public Task<byte[]?> TryGist(GistLink link, string name, CancellationToken stop = default)
+    {
+        Need(name is GistLink.Android or GistLink.Private or GistLink.Direct);
+        return ReadOptional(link.Raw(name), u => link.Allowed(u, name), name == GistLink.Private ? PrivateSync.Limit : 4_000_000, 45, stop);
+    }
     public Task<byte[]> Rules(Uri uri, CancellationToken stop)
     {
         Need(Regex.IsMatch(uri.OriginalString, @"\Ahttps://raw\.githubusercontent\.com/Loyalsoldier/clash-rules/release/(direct|cncidr|private|lancidr)\.txt\z"));
-        return Read(uri, u => u.OriginalString == uri.OriginalString, 4_000_000, 45, stop, 2);
+        return Read(uri, u => u.OriginalString == uri.OriginalString, 4_000_000, 90, stop, 2);
     }
     internal async Task<byte[]> Read(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts = 1)
+        => (await ReadCore(start, allow, max, seconds, stop, attempts, allowNotFound: false))!;
+    internal Task<byte[]?> ReadOptional(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts = 1)
+        => ReadCore(start, allow, max, seconds, stop, attempts, allowNotFound: true);
+    async Task<byte[]?> ReadCore(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts, bool allowNotFound)
     {
         Need(port == null || port is > 0 and <= 65535);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
-        foreach (var via in new int?[] { null, port }.Distinct())
-            for (int attempt = 0; attempt < attempts; attempt++)
+        for (int attempt = 0; attempt < attempts; attempt++)
+            foreach (var via in new int?[] { null, port }.Distinct())
             {
                 stop.ThrowIfCancellationRequested();
                 if (deadline.IsCancellationRequested) throw new InvalidDataException("下载超时");
-                using var client = new HttpClient(Handler(via));
-                using var budget = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-                budget.CancelAfter(TimeSpan.FromSeconds(seconds > 45 ? seconds : Math.Min(15, seconds)));
-                var token = budget.Token;
+                bool hasFallback = port != null && via == null;
+                using var client = new HttpClient(Handler(via)) { Timeout = Timeout.InfiniteTimeSpan };
+                using var headerBudget = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                headerBudget.CancelAfter(TimeSpan.FromSeconds(hasFallback
+                    ? Math.Min(12, Math.Max(5, seconds / 4))
+                    : seconds > 45 ? Math.Min(30, seconds) : Math.Min(20, seconds)));
+                var headerToken = headerBudget.Token;
+                var stallTimeout = TimeSpan.FromSeconds(hasFallback ? 15 : 30);
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("NetworkManager/3.0");
                 var url = start;
                 try
@@ -83,24 +96,31 @@ public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? 
                     for (int hop = 0; hop <= 4; hop++)
                     {
                         Need(allow(url), "拒绝非预期跳转");
-                        using var reply = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).WaitAsync(token);
+                        using var reply = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, headerToken).WaitAsync(headerToken);
                         if ((int)reply.StatusCode is 301 or 302 or 303 or 307 or 308)
                         {
                             var dest = reply.Headers.Location;
                             Need(start.Host != "api.github.com" && dest != null && dest.IsAbsoluteUri && allow(dest), "拒绝非预期跳转");
                             url = dest!; continue;
                         }
+                        if (allowNotFound && reply.StatusCode == HttpStatusCode.NotFound) return null;
                         if (start.Host == "api.github.com" && reply.StatusCode == HttpStatusCode.NotFound) return [];
                         if (start.Host == "api.github.com") Need(reply.StatusCode == HttpStatusCode.OK, "软件更新信息不可用");
                         if (reply.StatusCode != HttpStatusCode.OK) throw new HttpRequestException();
                         long? size = reply.Content.Headers.ContentLength;
                         Need(size == null || size > 0 && size <= max, "下载文件为空或超出大小限制");
-                        using var stream = await reply.Content.ReadAsStreamAsync(token).WaitAsync(token);
+                        using var streamBudget = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                        streamBudget.CancelAfter(stallTimeout);
+                        using var stream = await reply.Content.ReadAsStreamAsync(streamBudget.Token).WaitAsync(streamBudget.Token);
                         using var result = new MemoryStream();
                         var buffer = new byte[16384];
                         int n;
-                        while ((n = await stream.ReadAsync(buffer, token).AsTask().WaitAsync(token)) != 0)
+                        while (true)
                         {
+                            using var readBudget = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                            readBudget.CancelAfter(stallTimeout);
+                            n = await stream.ReadAsync(buffer, readBudget.Token).AsTask().WaitAsync(readBudget.Token);
+                            if (n == 0) break;
                             Need(result.Length + n <= max, "下载文件超出大小限制");
                             result.Write(buffer, 0, n);
                         }
@@ -111,6 +131,7 @@ public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? 
                 catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException)
                 { stop.ThrowIfCancellationRequested(); }
             }
+        if (deadline.IsCancellationRequested) throw new InvalidDataException("下载超时");
         throw new InvalidDataException(attempts == 2 ? "规则下载失败，请检查连接后重试，未使用旧缓存" : "下载失败，未使用旧缓存");
     }
 }

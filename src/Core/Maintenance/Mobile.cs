@@ -178,8 +178,8 @@ public sealed class ImportQueue(string root, TimeProvider clock)
             remote = PrivateSync.Open(Files.Text(await http.Gist(link, Private, stop)), password);
         else if (includePlainDirect)
         {
-            try { remote = PrivateSync.ParsePlain(Files.Text(await http.Gist(link, GistLink.Direct, stop))); }
-            catch (Exception e) when (e is System.Net.Http.HttpRequestException or IOException or InvalidDataException) { remote = []; }
+            var raw = await http.TryGist(link, GistLink.Direct, stop);
+            remote = raw == null ? [] : PrivateSync.ParsePlain(Files.Text(raw));
         }
         var merged = remote.Length == 0 ? local : PrivateSync.Merge(local, remote, password != null ? switches : true);
         return StageInternal(link.Page, choice, local, remote, merged, revision);

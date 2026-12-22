@@ -56,6 +56,7 @@ public record AuditRun(Guid Id, string Revision, string Version, DateTimeOffset 
                         Passed: true, Check: "complete", DnsPassed: 6, ExitAttempts: >= 1 and <= 3,
                         Git: ToolState.Passed or ToolState.Missing, Npm: ToolState.Passed or ToolState.Missing
                     } || net.Attempts.Length == 0) return false;
+                if (net.Attempts.Any(a => a.Status == Wire.Connected && (!a.Routed || !a.Region))) return false;
                 if (Static ? net.Attempts.Length != 4 || !net.Attempts.All(a => a.Status == Wire.Timeout) : net.Attempts[^1] is not { Status: Wire.Connected, Routed: true, Region: true }) return false;
             }
             Fault[] wanted = r.Stage switch

@@ -15,10 +15,20 @@ internal sealed class UpdatePanel : StackPanel
     readonly TextBox time = new() { Width = 96, MaxLength = 5, Tag = "04:00", Margin = new Thickness(0, 0, 18, 6) };
     readonly CheckBox sync = new() { Content = "规则更新后同步已授权的设备", Margin = new Thickness(0, 8, 0, 4) };
     readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), LineHeight = 21, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)) };
+    readonly TextBlock scheduleHint = new()
+    {
+        Text = "安全提示：定时规则更新会作为管理员权限（高权限）计划任务在后台运行。",
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 2, 0, 4),
+        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x64, 0x74, 0x8B)),
+        Visibility = Visibility.Collapsed
+    };
     readonly WrapPanel fields = new() { Margin = new Thickness(0, 2, 0, 4) };
     static readonly int[] Presets = [1, 3, 7, 30, 180];
     string? root;
     bool selecting;
+    public event Action<bool>? SyncEnabledChanged;
     public UpdatePanel()
     {
         void Field(string title, Control control)
@@ -30,7 +40,7 @@ internal sealed class UpdatePanel : StackPanel
         Field("更新时间", time);
         Field("更新间隔", frequency);
         Field("间隔天数", days);
-        Children.Add(fields); Children.Add(sync); Children.Add(summary);
+        Children.Add(fields); Children.Add(scheduleHint); Children.Add(sync); Children.Add(summary);
         frequency.SelectionChanged += (_, _) =>
         {
             int i = frequency.SelectedIndex;
@@ -43,14 +53,20 @@ internal sealed class UpdatePanel : StackPanel
         days.TextChanged += (_, _) => { if (!selecting) frequency.SelectedIndex = Presets.Length; };
         sync.Click += (_, _) =>
         {
-            try { Sync.SetEnabled(root!, sync.IsChecked == true); }
-            catch { sync.IsChecked = sync.IsChecked != true; summary.Text = "无法保存同步设置，请核实未完成的操作。"; }
+            bool enabled = sync.IsChecked == true;
+            try
+            {
+                Sync.SetEnabled(root!, enabled);
+                SyncEnabledChanged?.Invoke(enabled);
+            }
+            catch { sync.IsChecked = !enabled; summary.Text = "无法保存同步设置，请核实未完成的操作。"; }
         };
     }
     public void Load(string directory, bool scheduling)
     {
         root = directory;
         fields.Visibility = scheduling ? Visibility.Visible : Visibility.Collapsed;
+        scheduleHint.Visibility = scheduling ? Visibility.Visible : Visibility.Collapsed;
         sync.Visibility = scheduling ? Visibility.Collapsed : Visibility.Visible;
         summary.Text = "";
         if (scheduling)

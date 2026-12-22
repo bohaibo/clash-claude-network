@@ -9,6 +9,16 @@ namespace NetworkManager.Core.Configuration;
 public static class Topology
 {
     static readonly HashSet<string> Types = new("ss ssr vmess vless trojan socks5 http snell hysteria hysteria2 tuic wireguard ssh anytls".Split());
+    static readonly Regex InfoNodePattern = new(
+        @"剩余流量|已用流量|总流量|流量重置|距离下次重置|下次重置|套餐到期|到期时间|过期时间|有效期|距离到期|最新官网|最新网址|永久官网|官网[:：\s]|发布页|防失联|电报群|交流群|通知群|官方群|客服|工单|\b(?:expire|expired|remaining\s+traffic|reset\s+in)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    public static bool IsSubscriptionInfoNode(string name) => InfoNodePattern.IsMatch(name);
+    public static string[] SelectableNodes(IEnumerable<string> names)
+    {
+        var all = names.Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
+        var filtered = all.Where(n => !IsSubscriptionInfoNode(n)).ToArray();
+        return filtered.Length > 0 ? filtered : all;
+    }
     const string Flags = "disable-qtype-64=true&disable-qtype-65=true";
 
     internal static JsonObject StaticNode(Endpoint endpoint)
@@ -24,7 +34,7 @@ public static class Topology
         {
             Need(!value.Any(char.IsControl), "代理账号和密码不能包含控制字符");
             try { Need(utf8.GetByteCount(value) <= 255, "代理账号和密码各自不能超过 255 个 UTF-8 字节"); }
-            catch (EncoderFallbackException) { throw new InvalidDataException("代理认证字段含有无效字符"); }
+            catch (EncoderFallbackException) { Need(false, "代理认证字段含有无效字符"); throw; }
         }
         var node = new JsonObject { ["type"] = scheme == "socks5" ? "socks5" : "http", ["server"] = address, ["port"] = port };
         if (scheme == "socks5") node["udp"] = false;
@@ -33,14 +43,23 @@ public static class Topology
         return node;
     }
 
-    static string Resolver(string value)
+    static bool TryResolver(string value, out string normalized)
     {
+        normalized = "";
         var split = value.Split('#', 2);
-        Need(Clean(value, 2048) && Uri.TryCreate(split[0], UriKind.Absolute, out var uri)
-            && uri.Scheme is "https" or "tls" && uri.Host.Length > 0 && uri.UserInfo.Length == 0 && !value.Contains(' '), "首跳解析器无效");
+        if (!Clean(value, 2048) || !Uri.TryCreate(split[0], UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("https" or "tls") || uri.Host.Length == 0 || uri.UserInfo.Length > 0 || value.Contains(' '))
+            return false;
         var options = split.Length == 1 ? [] : split[1].Split('&').Where(s => s.Contains('=') &&
             s.Split('=')[0].ToLowerInvariant() is not ("disable-qtype-64" or "disable-qtype-65")).ToArray();
-        return split[0] + "#DIRECT&" + string.Join('&', options.Append(Flags));
+        normalized = split[0] + "#DIRECT&" + string.Join('&', options.Append(Flags));
+        return true;
+    }
+
+    static string Resolver(string value)
+    {
+        Need(TryResolver(value, out var normalized), "首跳解析器无效");
+        return normalized;
     }
 
     static JsonObject AutoGroup(JsonObject group, List<JsonObject> members)
@@ -187,6 +206,8 @@ public static class Topology
                     var members = names.Select(n => nodes[n]).ToList();
                     _ = AutoGroup(entry, members);
                     front = members.Where(n => tail?.Id != sub.Id || n.Str("name") != c.Exit?.Node).Select(n => n.Copy()).ToList();
+                    var filteredFront = front.Where(n => !IsSubscriptionInfoNode(n.Str("name"))).ToList();
+                    if (filteredFront.Count > 0) front = filteredFront;
                     group = AutoGroup(entry, front);
                 }
                 else
@@ -196,10 +217,18 @@ public static class Topology
                     front.Add(entry);
                 }
                 var hosts = front.Select(n => n.Str("server")).Where(h => !IPAddress.TryParse(h, out _)).Distinct().Order(StringComparer.Ordinal);
-                foreach (var host in hosts)
+                var rawResolvers = sub.Profile.Obj("dns").Strings("proxy-server-nameserver");
+                if (rawResolvers.Length > 0)
                 {
-                    var values = sub.Profile.Obj("dns").Strings("proxy-server-nameserver");
-                    if (values.Length > 0) dns[host] = ArrayOf(values.Select(Resolver));
+                    var valid = new List<string>();
+                    foreach (var item in rawResolvers)
+                        if (TryResolver(item, out var normalized)) valid.Add(normalized);
+                    if (valid.Count == 0)
+                    {
+                        valid.Add("https://223.5.5.5/dns-query#DIRECT&" + Flags);
+                        valid.Add("https://223.6.6.6/dns-query#DIRECT&" + Flags);
+                    }
+                    foreach (var host in hosts) dns[host] = ArrayOf(valid);
                 }
                 exit["dialer-proxy"] = Front;
             }

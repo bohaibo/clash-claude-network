@@ -199,7 +199,7 @@ static partial class AuditChecks
         {
             p.Route = d => timeout ? throw new TimeoutException() : d with { Routes = [] };
             p.UdpCalls = 0;
-            Check(!p.Run().Passed && p.UdpCalls == 4, "V1-1199 exhausted");
+            Check(!p.Run().Passed && p.UdpCalls == (timeout ? 4 : 1), timeout ? "V1-1199 exhausted" : "V1-1199 unpinned leak fails immediately");
         }
         foreach (var kind in new[] { HttpRequestError.ConnectionError, HttpRequestError.SecureConnectionError,
             HttpRequestError.ResponseEnded, HttpRequestError.NameResolutionError })
@@ -214,5 +214,34 @@ static partial class AuditChecks
             "WindowsProbes.IsBlocked nested IOException");
         Check(!NetworkManager.Core.Integration.WindowsProbes.IsBlocked(new HttpRequestException(HttpRequestError.Unknown, "other")),
             "WindowsProbes.IsBlocked rejects generic unknown error");
+        var probeWork = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "nm-probe-args-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var npmArgs = NetworkManager.Core.Integration.WindowsProbes.NpmPingArgs(@"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js", probeWork);
+            var userCfg = npmArgs.Single(a => a.StartsWith("--userconfig=", StringComparison.Ordinal))["--userconfig=".Length..];
+            var globalCfg = npmArgs.Single(a => a.StartsWith("--globalconfig=", StringComparison.Ordinal))["--globalconfig=".Length..];
+            Check(Path.IsPathFullyQualified(userCfg) && Path.IsPathFullyQualified(globalCfg) &&
+                userCfg.StartsWith(probeWork, StringComparison.OrdinalIgnoreCase) &&
+                globalCfg.StartsWith(probeWork, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(Path.GetFullPath(userCfg), Path.GetFullPath(globalCfg), StringComparison.OrdinalIgnoreCase) &&
+                !userCfg.EndsWith("NUL", StringComparison.OrdinalIgnoreCase) &&
+                !globalCfg.EndsWith("NUL", StringComparison.OrdinalIgnoreCase),
+                "WindowsProbes.NpmPingArgs uses distinct config paths under work dir");
+        }
+        finally { if (Directory.Exists(probeWork)) Directory.Delete(probeWork, true); }
+        Check(NetworkManager.Core.Integration.WindowsAudit.Probe(() => throw new TimeoutException(), default) == Wire.Timeout,
+            "WindowsAudit.Probe maps TimeoutException to Wire.Timeout");
+        Check(NetworkManager.Core.Integration.WindowsAudit.Probe(() => throw new OperationCanceledException(), default) == Wire.Timeout,
+            "WindowsAudit.Probe maps non-caller OperationCanceledException to Wire.Timeout");
+        Check(NetworkManager.Core.Integration.WindowsAudit.Probe(() => throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.AccessDenied), default) == Wire.Blocked,
+            "WindowsAudit.Probe maps AccessDenied to Wire.Blocked");
+        using (var probeStop = new CancellationTokenSource())
+        {
+            probeStop.Cancel();
+            bool cancelled = false;
+            try { _ = NetworkManager.Core.Integration.WindowsAudit.Probe(() => throw new OperationCanceledException(probeStop.Token), probeStop.Token); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Check(cancelled, "WindowsAudit.Probe propagates caller cancellation");
+        }
     }
 }

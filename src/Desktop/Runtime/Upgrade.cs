@@ -69,6 +69,37 @@ internal static class Upgrade
         }) ?? throw new IOException();
         if (!ready.WaitOne(TimeSpan.FromSeconds(15))) throw new TimeoutException();
     }
+    static void WriteResult(string local, string nonce, string state, int exitCode, string? detail = null)
+    {
+        string? temp = null;
+        try
+        {
+            Check(local);
+            var target = Path.Combine(local, "upgrade-result.json");
+            if (File.Exists(target)) Check(target);
+            var payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                nonce,
+                state,
+                exitCode,
+                utc = DateTimeOffset.UtcNow,
+                detail = detail == null ? null : detail[..Math.Min(detail.Length, 500)]
+            });
+            temp = Path.Combine(local, "upgrade-result-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                output.Write(payload);
+                output.Flush(true);
+            }
+            File.Move(temp, target, true);
+            temp = null;
+        }
+        catch { }
+        finally
+        {
+            if (temp != null) try { File.Delete(temp); } catch { }
+        }
+    }
     internal static async Task<int> Install(string nonce, Identity parent)
     {
         if (!Healthy() || !Guid.TryParseExact(nonce, "N", out var id) || id.ToString("N") != nonce || !parent.Alive()) return 3;
@@ -77,44 +108,80 @@ internal static class Upgrade
         var local = dir.Parent.FullName;
         var home = dir.Parent.Parent!.FullName;
         Check(home); Check(local); Check(dir.FullName);
-        var main = Path.Combine(home, "NetworkManager.exe");
-        Check(main);
-        using var origin = Process.GetProcessById(parent.Pid);
-        if (origin.MainModule?.FileName != main || !parent.Alive() || Hash(main) != Hash(Environment.ProcessPath!)) return 3;
-        using (var ready = EventWaitHandle.OpenExisting(@"Local\NM3_Update_" + nonce)) ready.Set();
-        await origin.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(5));
-        using var mutex = new Mutex(false, @"Local\" + Session.Id, out var first);
-        if (!first) return 6;
-        using var held = new FileStream(Path.Combine(local, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        bool Idle() => origin.HasExited && !Process.GetProcessesByName("NetworkManager").Any(p =>
+        try
         {
-            using (p) return p.Id != Environment.ProcessId && !p.HasExited && string.Equals(p.MainModule?.FileName, main, StringComparison.OrdinalIgnoreCase);
-        });
-        bool Health()
-        {
-            using var check = Process.Start(new ProcessStartInfo(main)
+            var main = Path.Combine(home, "NetworkManager.exe");
+            Check(main);
+            using var origin = Process.GetProcessById(parent.Pid);
+            if (!string.Equals(origin.MainModule?.FileName, main, StringComparison.OrdinalIgnoreCase) || !parent.Alive() || Hash(main) != Hash(Environment.ProcessPath!))
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = home,
-                ArgumentList = { "--installed-health" }
-            }) ?? throw new IOException();
-            if (check.WaitForExit(15000)) return check.ExitCode == 0;
-            check.Kill(); check.WaitForExit(5000); return false;
-        }
-        var files = new PortableFiles(home, Idle, Health);
-        var journal = new Journal(local);
-        using (var lease = journal.Enter())
-        {
-            if (journal.Pending("app") is Guid pending)
-            {
-                journal.Recover("app", pending, files);
-                return 0;
+                WriteResult(local, nonce, "rejected", 3, "origin mismatch");
+                return 3;
             }
-            journal.Available();
+            using (var ready = EventWaitHandle.OpenExisting(@"Local\NM3_Update_" + nonce)) ready.Set();
+            await origin.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(5));
+            using var mutex = new Mutex(false, @"Local\" + Session.Id, out var first);
+            if (!first)
+            {
+                WriteResult(local, nonce, "busy", 6, "instance mutex held");
+                return 6;
+            }
+            using var held = new FileStream(Path.Combine(local, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            bool Idle()
+            {
+                try { if (!origin.HasExited) return false; }
+                catch (Exception e) when (e is InvalidOperationException or ArgumentException) { }
+                bool busy = false;
+                foreach (var p in Process.GetProcessesByName("NetworkManager"))
+                {
+                    using (p)
+                    {
+                        if (busy || p.Id == Environment.ProcessId) continue;
+                        try
+                        {
+                            if (!p.HasExited && string.Equals(p.MainModule?.FileName, main, StringComparison.OrdinalIgnoreCase))
+                                busy = true;
+                        }
+                        catch (System.ComponentModel.Win32Exception) { busy = true; }
+                        catch (Exception e) when (e is InvalidOperationException or ArgumentException) { }
+                    }
+                }
+                return !busy;
+            }
+            bool Health()
+            {
+                using var check = Process.Start(new ProcessStartInfo(main)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = home,
+                    ArgumentList = { "--installed-health" }
+                }) ?? throw new IOException();
+                if (check.WaitForExit(15000)) return check.ExitCode == 0;
+                check.Kill(); check.WaitForExit(5000); return false;
+            }
+            var files = new PortableFiles(home, Idle, Health);
+            var journal = new Journal(local);
+            using (var lease = journal.Enter())
+            {
+                if (journal.Pending("app") is Guid pending)
+                {
+                    journal.Recover("app", pending, files);
+                    WriteResult(local, nonce, "recovered", 0);
+                    return 0;
+                }
+                journal.Available();
+            }
+            using var timer = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+            var notice = await new Software(new Downloads(NetworkManager.Core.Integration.WindowsHost.ReadMixedPort()), Program.Version.Split('-')[0]).Background(local, true, Key(), files, timer.Token);
+            int code = notice.State is "current" or "installed" or "unpublished" ? 0 : 1;
+            WriteResult(local, nonce, notice.State, code);
+            return code;
         }
-        using var timer = new CancellationTokenSource(TimeSpan.FromMinutes(6));
-        var notice = await new Software(new Downloads(NetworkManager.Core.Integration.WindowsHost.ReadMixedPort()), Program.Version.Split('-')[0]).Background(local, true, Key(), files, timer.Token);
-        return notice.State is "current" or "installed" or "unpublished" ? 0 : 1;
+        catch (Exception ex)
+        {
+            WriteResult(local, nonce, "failed", 1, ex.GetType().Name + ": " + ex.Message);
+            throw;
+        }
     }
 }

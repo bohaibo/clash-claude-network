@@ -16,6 +16,7 @@ public partial class MainWindow
     Guid[] records = [];
     FolderKind? openKind, recordKind;
     int generation;
+    int recordStamp;
     int guideReads;
 
     async void ReadPolicies(object sender, RoutedEventArgs args)
@@ -179,15 +180,16 @@ public partial class MainWindow
         pendingCleanup = Guid.Empty;
         CleanConfirm.IsEnabled = false;
     }
-    private void SetFolder(FolderKind? kind)
+    private void SetFolder(FolderKind? kind, bool? exists = null)
     {
         openKind = kind;
-        OpenLogs.IsEnabled = kind != null && Directory.Exists(diagnostics.Logs.Folder(kind.Value));
+        OpenLogs.IsEnabled = kind != null && (exists ?? Directory.Exists(diagnostics.Logs.Folder(kind.Value)));
     }
     private async void RefreshLogs() => await ReadLogs();
     private async Task ReadLogs(Func<string>? read = null)
     {
         int mode = LogMode.SelectedIndex, stamp = ++generation;
+        recordStamp++;
         int old = RecordList.SelectedIndex;
         Guid? prior = old >= 0 && old < records.Length ? records[old] : null;
         Routine.Visibility = mode == 3 ? Visibility.Visible : Visibility.Collapsed;
@@ -212,62 +214,87 @@ public partial class MainWindow
                 _ => null
             };
             recordKind = folder;
-            SetFolder(folder);
+            SetFolder(folder, false);
             if (folder != null && mode != 6)
             {
-                if (mode == 3)
+                (Guid[] ids, string routine, bool folderExists) LoadListing()
                 {
-                    var latest = diagnostics.Logs.Recent(FolderKind.Jobs).FirstOrDefault();
-                    RoutineText.Text = latest == Guid.Empty ? "暂无常规日志。" : diagnostics.Logs.Read(FolderKind.Jobs, latest);
+                    string routineText = "";
+                    if (mode == 3)
+                    {
+                        var latest = diagnostics.Logs.Recent(FolderKind.Jobs).FirstOrDefault();
+                        routineText = latest == Guid.Empty ? "暂无常规日志。" : diagnostics.Logs.Read(FolderKind.Jobs, latest);
+                    }
+                    var list = diagnostics.Logs.Recent(folder.Value).Take(mode == 5 ? 8 : 400).ToArray();
+                    return (list, routineText, Directory.Exists(diagnostics.Logs.Folder(folder.Value)));
                 }
-                records = diagnostics.Logs.Recent(folder.Value).Take(mode == 5 ? 8 : 400).ToArray();
+                var loaded = smoke ? LoadListing() : await Task.Run(LoadListing);
+                if (stamp != generation) return;
+                SetFolder(folder, loaded.folderExists);
+                if (mode == 3) RoutineText.Text = loaded.routine;
+                records = loaded.ids;
                 if (records.Length == 0) { LogText.Text = "暂无此类样例记录。"; return; }
                 RecordList.Visibility = Visibility.Visible;
                 RecordList.ItemsSource = records.Select((id, i) => (i == 0 ? "最新" : "记录 " + (i + 1)) + "   ·   " + id.ToString("N")[..8]).ToArray();
                 RecordList.SelectedIndex = prior.HasValue ? Math.Max(0, Array.IndexOf(records, prior.Value)) : 0;
                 return;
             }
-            string text = await Task.Run(() =>
+            var result = await Task.Run(() =>
             {
-                if (read != null) return read();
+                bool folderExists = folder != null && Directory.Exists(diagnostics.Logs.Folder(folder.Value));
+                if (read != null) return (read(), folderExists);
                 if (mode == 0)
                 {
                     var state = diagnostics.State();
-                    return string.Join("\n", Health.Summarize(state, DateTimeOffset.UtcNow).Select(r => r.Label + "    " + r.Title)) + "\n" + Health.Limit;
+                    return (string.Join("\n", Health.Summarize(state, DateTimeOffset.UtcNow).Select(r => r.Label + "    " + r.Title)) + "\n" + Health.Limit, folderExists);
                 }
                 var stats = diagnostics.Storage.Inspect();
                 var m = stats.Performance;
-                if (mode == 6) return $"操作 {m.Operations}   样本 {m.Samples}   无效 {m.Invalid}   {(m.Limited ? "已截断" : "")}\n" +
-                    string.Join("\n", m.Groups.Select(row => $"{row.Action} / {(row.Stage == "config.build" ? "生成候选" : row.Stage)}   平均 {row.Mean:F2} ms   P95 {row.P95:F2} ms   失败 {row.Failed}   取消 {row.Cancelled}"));
+                if (mode == 6) return ($"操作 {m.Operations}   样本 {m.Samples}   无效 {m.Invalid}   {(m.Limited ? "已截断" : "")}\n" +
+                    string.Join("\n", m.Groups.Select(row => $"{row.Action} / {(row.Stage == "config.build" ? "生成候选" : row.Stage)}   平均 {row.Mean:F2} ms   P95 {row.P95:F2} ms   失败 {row.Failed}   取消 {row.Cancelled}")), folderExists);
                 string[] labels = ["性能", "任务", "安装包", "恢复点（仅统计）", "恢复与验收（仅统计）", "浏览器（仅统计）", "其他（仅统计）"];
-                return string.Join("\n", stats.Rows.Select(r => $"{labels[(int)r.Category]}    {r.Count} 个文件    {r.Bytes:N0} 字节")) +
-                    $"\n跳过 {stats.Skipped} 项。只清理预览中的样例文件，不经过回收站。";
+                return (string.Join("\n", stats.Rows.Select(r => $"{labels[(int)r.Category]}    {r.Count} 个文件    {r.Bytes:N0} 字节")) +
+                    $"\n跳过 {stats.Skipped} 项。只清理预览中的样例文件，不经过回收站。", folderExists);
             });
-            if (stamp == generation) LogText.Text = text;
+            if (stamp == generation)
+            {
+                SetFolder(folder, result.folderExists);
+                LogText.Text = result.Item1;
+            }
         }
         catch { if (stamp == generation) LogText.Text = "资料缺失或损坏，状态待核实。"; }
     }
-    private void RecordChanged(object sender, SelectionChangedEventArgs args)
+    private async void RecordChanged(object sender, SelectionChangedEventArgs args)
     {
         int i = RecordList.SelectedIndex;
         if (i < 0 || i >= records.Length || recordKind == null) return;
+        var id = records[i]; var kind = recordKind.Value;
+        int stamp = generation, currentRecord = ++recordStamp;
+        if (!smoke) LogText.Text = "正在读取…";
         try
         {
-            var id = records[i]; var kind = recordKind.Value;
-            if (kind == FolderKind.Audits)
+            string LoadDetail()
             {
-                var scope = diagnostics.Logs.Scope(id);
-                LogText.Text = scope switch
+                if (kind == FolderKind.Audits)
                 {
-                    Coverage.Legacy => "旧版记录，范围待核对，不代表完整网络验收。",
-                    Coverage.Partial => "部分阶段记录，不代表完整网络验收。\n" + diagnostics.Logs.Read(kind, id),
-                    _ => diagnostics.Summary(diagnostics.Logs.AuditRecord(id))
-                };
+                    var scope = diagnostics.Logs.Scope(id);
+                    return scope switch
+                    {
+                        Coverage.Legacy => "旧版记录，范围待核对，不代表完整网络验收。",
+                        Coverage.Partial => "部分阶段记录，不代表完整网络验收。\n" + diagnostics.Logs.Read(kind, id),
+                        _ => diagnostics.Summary(diagnostics.Logs.AuditRecord(id))
+                    };
+                }
+                return diagnostics.Logs.Read(kind, id);
             }
-            else LogText.Text = diagnostics.Logs.Read(kind, id);
-            if (LogText.Text == "") LogText.Text = "缺少记录，待核实。";
+            var text = smoke ? LoadDetail() : await Task.Run(LoadDetail);
+            if (stamp != generation || currentRecord != recordStamp) return;
+            LogText.Text = text == "" ? "缺少记录，待核实。" : text;
         }
-        catch { LogText.Text = "记录不可核实。"; }
+        catch
+        {
+            if (stamp == generation && currentRecord == recordStamp) LogText.Text = "记录不可核实。";
+        }
     }
     private async void ExportClick(object sender, RoutedEventArgs args) => await ExportDiagnostics(diagnostics.Export);
     private async Task ExportDiagnostics(Func<string> export)
@@ -286,7 +313,7 @@ public partial class MainWindow
                 if (zip.Entries.Count != 2 || zip.GetEntry("summary.txt") is not { Length: > 0 } ||
                     zip.GetEntry("diagnostics.json") is not { Length: > 0 }) throw new InvalidDataException();
             });
-            SetFolder(FolderKind.Diagnostics);
+            SetFolder(FolderKind.Diagnostics, true);
             LogNote.Text = "已生成 network-diagnostics.zip，未上传。";
         }
         catch { LogNote.Text = "诊断包生成失败，未上传。"; }

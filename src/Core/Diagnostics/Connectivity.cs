@@ -170,7 +170,7 @@ public sealed class Connectivity(IProbes probes, TestPlan plan)
                 Datagram d;
                 try { d = probes.Stun(host, port); }
                 catch (TimeoutException) { attempts.Add(new(host, port, Wire.Timeout, false, false)); continue; }
-                catch (IOException) { attempts.Add(new(host, port, Wire.Error, false, false)); continue; }
+                catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException) { attempts.Add(new(host, port, Wire.Error, false, false)); continue; }
                 string ip;
                 try
                 {
@@ -190,11 +190,11 @@ public sealed class Connectivity(IProbes probes, TestPlan plan)
                     else
                     {
                         try { var geo = Http(Geo, ip); region = geo.Ok && geo.Address == ip && geo.Country == plan.Country; }
-                        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidDataException) { region = false; }
+                        catch (Exception ex) when (ex is IOException or TimeoutException or System.Net.Sockets.SocketException or InvalidDataException) { region = false; }
                     }
                 }
                 attempts.Add(new(host, port, Wire.Connected, pinned, region));
-                if (plan.StaticIp != null || pinned) return region;
+                return region;
             }
         }
         return plan.StaticIp != null && attempts.Count > 0 && attempts.All(t => t.Status == Wire.Timeout);

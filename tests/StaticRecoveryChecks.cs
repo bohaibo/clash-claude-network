@@ -19,6 +19,7 @@ internal static class StaticRecoveryChecks
         public bool DesktopRunning = true;
         public Action? OnRestart, OnWatch, OnConfirm;
         public Action<string>? OnReload;
+        public List<NativeStep> NativeSteps = [];
         public int StopCalls, RestartCalls, AcceptCalls, NativeCalls, ReplaceCalls;
         public EnvironmentView Observe() => EnvironmentView.Inspect(Synthetic.ClientRoot,
             DesktopRunning ? [CoreImg, DesktopImg] : [CoreImg], ["verge-mihomo-spy"], true, true);
@@ -32,7 +33,8 @@ internal static class StaticRecoveryChecks
         public Task Native(NativeStep step, string folder, Verified? snapshot, CancellationToken stop)
         {
             NativeCalls++;
-            if (failPreflight && step == NativeStep.Preflight) throw new InvalidDataException("预检失败");
+            NativeSteps.Add(step);
+            if (failPreflight && step is NativeStep.Preflight or NativeStep.ReapplyCheck) throw new InvalidDataException("预检失败");
             return Task.CompletedTask;
         }
         public Task Stop(ImageId image, CancellationToken stop) { StopCalls++; DesktopRunning = false; return Task.CompletedTask; }
@@ -424,6 +426,79 @@ internal static class StaticRecoveryChecks
             assert(plan805.Remove.Count == 1 && plan805.Remove[0].EndsWith(".js", StringComparison.OrdinalIgnoreCase) &&
                 !plan805.Remove[0].Contains("user.js", StringComparison.OrdinalIgnoreCase),
                 "V1-0805 manual restore removes only later project script");
+
+            // Post-snapshot ManagedChain cleanup and active subscription restoration.
+            var chainYaml = Bytes("x-portable-chain:\n  name: Chain-SG\nproxies:\n- {name: Chain-SG, type: ss, server: 198.51.100.1, port: 443}\n");
+            var chainJs = Bytes(Wrap("Chain-SG"));
+            var withChain = withLater.ToDictionary(e => e.Key, e => e.Value.ToArray(), Files.Names);
+            withChain["profiles/ManagedChain111122223333.yaml"] = chainYaml;
+            withChain["profiles/PortableClaudeaaaabbbbcccc.js"] = chainJs;
+            withChain["profiles.yaml"] = Bytes(
+                "current: ManagedChain111122223333\nitems:\n" +
+                "- {uid: a, type: remote, name: Sample, file: a.yaml, option: {script: userjs}}\n" +
+                "- {uid: b, type: remote, name: B, file: b.yaml}\n" +
+                "- {uid: userjs, type: script, file: user.js}\n" +
+                "- {uid: ManagedChain111122223333, type: local, name: Chain-SG, file: ManagedChain111122223333.yaml, option: {script: PortableClaudeaaaabbbbcccc}}\n" +
+                "- {uid: PortableClaudeaaaabbbbcccc, type: script, file: PortableClaudeaaaabbbbcccc.js}\n");
+            var planChainRestore = ClientMerge.Plan(verified, withChain);
+            var idxChainRestore = YamlCodec.Load(Encoding.UTF8.GetString(planChainRestore.Writes["profiles.yaml"]));
+            assert(planChainRestore.Active == "a" && idxChainRestore.Str("current") == "a" &&
+                planChainRestore.Remove.Contains("profiles/ManagedChain111122223333.yaml") &&
+                planChainRestore.Remove.Contains("profiles/PortableClaudeaaaabbbbcccc.js") &&
+                idxChainRestore.Rows("items").Any(i => i.Str("uid") == "b") &&
+                !idxChainRestore.Rows("items").Any(i => i.Str("uid") is "ManagedChain111122223333" or "PortableClaudeaaaabbbbcccc"),
+                "ClientMerge removes post-snapshot ManagedChain and restores original active subscription");
+
+            // Original subscription deleted: switch to remaining remote subscription without resurrection.
+            var withoutA = withChain.ToDictionary(e => e.Key, e => e.Value.ToArray(), Files.Names);
+            withoutA.Remove("profiles/a.yaml");
+            withoutA["profiles.yaml"] = Bytes(
+                "current: ManagedChain111122223333\nitems:\n" +
+                "- {uid: b, type: remote, name: B, file: b.yaml}\n" +
+                "- {uid: userjs, type: script, file: user.js}\n" +
+                "- {uid: ManagedChain111122223333, type: local, name: Chain-SG, file: ManagedChain111122223333.yaml, option: {script: PortableClaudeaaaabbbbcccc}}\n" +
+                "- {uid: PortableClaudeaaaabbbbcccc, type: script, file: PortableClaudeaaaabbbbcccc.js}\n");
+            var planNoOrig = ClientMerge.Plan(verified, withoutA);
+            var idxNoOrig = YamlCodec.Load(Encoding.UTF8.GetString(planNoOrig.Writes["profiles.yaml"]));
+            assert(planNoOrig.Active == "b" && idxNoOrig.Str("current") == "b" &&
+                !idxNoOrig.Rows("items").Any(i => i.Str("uid") == "a") &&
+                planNoOrig.Remove.Contains("profiles/ManagedChain111122223333.yaml"),
+                "ClientMerge falls back to remaining subscription without resurrecting deleted original");
+
+            // Pre-existing ManagedChain in snapshot must be preserved.
+            var snapWithChain = snapClient.ToDictionary(e => e.Key, e => e.Value.ToArray(), Files.Names);
+            snapWithChain["profiles/ManagedChain111122223333.yaml"] = chainYaml;
+            snapWithChain["profiles.yaml"] = Bytes(
+                "current: ManagedChain111122223333\nitems:\n" +
+                "- {uid: a, type: remote, name: Sample, file: a.yaml, option: {script: userjs}}\n" +
+                "- {uid: userjs, type: script, file: user.js}\n" +
+                "- {uid: ManagedChain111122223333, type: local, name: Chain-SG, file: ManagedChain111122223333.yaml}\n");
+            var (chainStore, chainVault) = MakeVault(root, "v1-chain-existing");
+            var chainSnapId = chainVault.First(() => new(snapWithChain, Sample().Records));
+            var planKeepExistingChain = ClientMerge.Plan(chainVault.Verify(chainSnapId), withChain);
+            assert(planKeepExistingChain.Active == "ManagedChain111122223333" &&
+                !planKeepExistingChain.Remove.Contains("profiles/ManagedChain111122223333.yaml") &&
+                planKeepExistingChain.Remove.Contains("profiles/PortableClaudeaaaabbbbcccc.js"),
+                "ClientMerge preserves ManagedChain that already existed in snapshot");
+
+            // When no other profile remains, keep active ManagedChain while still removing script.
+            var onlyChain = new Dictionary<string, byte[]>(Files.Names)
+            {
+                ["profiles.yaml"] = Bytes(
+                    "current: ManagedChain111122223333\nitems:\n" +
+                    "- {uid: ManagedChain111122223333, type: local, name: Chain-SG, file: ManagedChain111122223333.yaml, option: {script: PortableClaudeaaaabbbbcccc}}\n" +
+                    "- {uid: PortableClaudeaaaabbbbcccc, type: script, file: PortableClaudeaaaabbbbcccc.js}\n"),
+                ["profiles/ManagedChain111122223333.yaml"] = chainYaml,
+                ["profiles/PortableClaudeaaaabbbbcccc.js"] = chainJs,
+                ["config.yaml"] = Bytes("{}"),
+                ["verge.yaml"] = Bytes("{}"),
+                ["clash-verge.yaml"] = Bytes("proxies: []\n")
+            };
+            var planOnlyChain = ClientMerge.Plan(verified, onlyChain);
+            assert(planOnlyChain.Active == "ManagedChain111122223333" &&
+                !planOnlyChain.Remove.Contains("profiles/ManagedChain111122223333.yaml") &&
+                planOnlyChain.Remove.Contains("profiles/PortableClaudeaaaabbbbcccc.js"),
+                "ClientMerge retains sole active ManagedChain when no other profile exists");
         }
 
         // V1-1150: apply commits separately from acceptance; reconfigure never calls acceptance.
@@ -726,6 +801,160 @@ internal static class StaticRecoveryChecks
                     "Companion Apply preserves existing profile rule_origins and rule_generators");
             }
         }
+
+        // Batch 4: RecoverGuard degrades to EmergencyFirewall -> RestartCurrent -> ConfirmBasicConnectivity when Restore throws InvalidDataException.
+        {
+            var (store, vault) = MakeVault(root, "guard-degrade-throw");
+            var id = vault.First(Sample);
+            var token = vault.StartGuard(id, GuardKind.Reconfigure, Identity.Current());
+            var spy = new ThrowingRestoreSpy();
+            var verdict = vault.RecoverGuard(token, spy, request: true);
+            assert(verdict == Verdict.EmergencyOnly && spy.Actions.SequenceEqual([
+                RescueAction.Restore,
+                RescueAction.EmergencyFirewall,
+                RescueAction.RestartCurrent,
+                RescueAction.ConfirmBasicConnectivity
+            ]), "RecoverGuard degrades to emergency firewall sequence when Restore throws InvalidDataException");
+        }
+
+        // Batch 4: Identity.Alive() returns false on nonexistent/stale PIDs and true for current process.
+        {
+            assert(Identity.Current().Alive() && !new Identity(999999, 1).Alive() && !new Identity(int.MaxValue, 1).Alive(),
+                "Identity.Alive returns false cleanly for nonexistent/stale PIDs");
+        }
+
+        // Batch 4: RestoreTransaction.CheckInputs treats paths case-insensitively on NTFS.
+        {
+            var input = Samples.Input(0);
+            var clean = BaseClient(input);
+            var (store, vault) = MakeVault(root, "restore-case-insensitive");
+            var id = vault.First(() => new(clean, Sample().Records));
+            var live = clean.ToDictionary(e => e.Key, e => e.Value.ToArray(), Files.Names);
+            var img = new ClientImage(live);
+            var patch = img.Stage("a", input, Compiler.Generate(input), new(), Guid.NewGuid());
+            foreach (var (k, v) in patch.Targets) live[k] = v;
+            var origClash = live["clash-verge.yaml"];
+            live.Remove("clash-verge.yaml");
+            live["Clash-Verge.yaml"] = origClash;
+            var target = new CaseInsensitiveRestoreTarget(live, clean["profiles/a.yaml"]);
+            var preview = vault.Inspect(id, target);
+            var res = vault.Execute(id, id, preview.Approval, target);
+            assert(res.Complete && target.SawUpperOnConfirm,
+                "RestoreTransaction.CheckInputs handles NTFS case-insensitive clash-verge.yaml");
+        }
+
+        // Batch 4: RuntimeConfirmation.Wait immediately rethrows RestoreDrift without spinning 90s.
+        {
+            var clock = new TestRuntimeClock();
+            bool caughtDrift = false;
+            try
+            {
+                RuntimeConfirmation.Wait(clock, () => throw RestoreDrift.Throw("User edit detected during restore"), _ => true);
+            }
+            catch (InvalidDataException e) when (RestoreDrift.IsDrift(e))
+            {
+                caughtDrift = true;
+            }
+            assert(caughtDrift && clock.Milliseconds == 0,
+                "RuntimeConfirmation.Wait immediately rethrows RestoreDrift on first iteration");
+        }
+
+        // Batch 4: SnapshotVault.Supplement rolls back written files on failure leaving baseline sealed and valid.
+        {
+            var (store, vault) = MakeVault(root, "supplement-rollback");
+            var id = vault.First(() =>
+            {
+                var s = Sample();
+                s.Records.Remove("location.json");
+                return s;
+            });
+            var snapDir = Path.Combine(store.Root, "snapshots", id);
+            var additions = new Dictionary<string, byte[]>
+            {
+                ["location.json"] = Bytes("""{"exists":false}"""),
+                ["webrtc-extensions.json"] = Bytes("""{"version":2}""")
+            };
+            bool threw = Throws(() => vault.Supplement(id, additions));
+            bool cleaned = !File.Exists(Path.Combine(snapDir, "location.json")) &&
+                !File.Exists(Path.Combine(snapDir, "webrtc-extensions.json"));
+            var verified = vault.Verify(id);
+            assert(threw && cleaned && verified.Id == id,
+                "SnapshotVault.Supplement rollback removes unsealed files and keeps baseline valid");
+        }
+
+        // Re-applying after user deleted ManagedChain profile uses ReapplyCheck over existing verified baseline.
+        {
+            var (reStore, reVault) = MakeVault(root, "reapply-after-delete");
+            var firstInput = Samples.Input(1);
+            var firstTarget = new SpyTarget(BaseClient(firstInput));
+            var firstOutcome = await new Deployment(reStore, reVault, firstTarget).Run(firstInput, "ManagedChain1111");
+            assert(firstOutcome.Committed && firstTarget.NativeSteps.Contains(NativeStep.Preflight),
+                "First apply runs Preflight when no baseline exists");
+
+            var afterDelete = firstTarget.Read();
+            afterDelete.Remove("profiles/ManagedChain1111.yaml");
+            afterDelete["profiles.yaml"] = Bytes("current: a\nitems:\n- {uid: a, type: remote, name: Sample, file: a.yaml}\n");
+            var secondImg = new ClientImage(afterDelete);
+            var secondInput = firstInput with { Sources = secondImg.Sources(), Effective = secondImg.Effective, PreviousScript = "" };
+            var secondTarget = new SpyTarget(afterDelete);
+            var secondOutcome = await new Deployment(reStore, reVault, secondTarget).Run(secondInput, "ManagedChain2222");
+            var newPlan = Files.Read(Files.Child(reStore.Root, "plan.json"));
+            var regUids = newPlan["registered_profiles"]!.AsArray().Select(x => x!["Uid"]!.GetValue<string>()).ToArray();
+            assert(secondOutcome.Committed &&
+                secondTarget.NativeSteps.Contains(NativeStep.ReapplyCheck) &&
+                !secondTarget.NativeSteps.Contains(NativeStep.Preflight) &&
+                regUids.SequenceEqual(["ManagedChain2222"]),
+                "Reapply after deleting ManagedChain uses ReapplyCheck and updates plan cleanly");
+        }
+    }
+
+    sealed class ThrowingRestoreSpy : IRescue
+    {
+        public List<RescueAction> Actions = [];
+        public bool Run(RescueAction action, Verified original, TimeSpan limit)
+        {
+            Actions.Add(action);
+            if (action == RescueAction.Restore) throw new InvalidDataException("simulated restore failure");
+            return true;
+        }
+    }
+
+    sealed class TestRuntimeClock : IRuntimeWait
+    {
+        public long Milliseconds { get; private set; }
+        public int AgeMilliseconds => (int)Milliseconds;
+        public void Delay(int ms) => Milliseconds += ms;
+        public void RestartCurrentCore() { }
+        public bool ReloadCurrent(TimeSpan limit) => true;
+    }
+
+    sealed class CaseInsensitiveRestoreTarget(Dictionary<string, byte[]> files, byte[] cleanRuntime) : IRestoreTarget
+    {
+        public bool SawUpperOnConfirm;
+        public IReadOnlyDictionary<string, byte[]> ReadClient() => files.ToDictionary(e => e.Key, e => e.Value.ToArray(), Files.Names);
+        public bool Perform(Step step, Verified point, string? name, byte[]? payload)
+        {
+            if (step == Step.Write)
+            {
+                files[name!] = payload!.ToArray();
+            }
+            else if (step == Step.Remove)
+            {
+                files.Remove(name!);
+            }
+            else if (step == Step.StartClient)
+            {
+                var updated = Encoding.UTF8.GetString(cleanRuntime) + "\n# rebuilt\n";
+                files.Remove("clash-verge.yaml");
+                files["Clash-Verge.yaml"] = Bytes(updated);
+            }
+            else if (step == Step.ConfirmRuntime)
+            {
+                SawUpperOnConfirm = files.Keys.Contains("Clash-Verge.yaml", StringComparer.Ordinal);
+            }
+            return true;
+        }
+        public bool ValidateRoute(string node) => true;
     }
 
     sealed class AppliedRuleHost(SpyTarget target, string root) : IRuleFiles

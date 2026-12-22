@@ -16,6 +16,23 @@ public interface IGistApi
 }
 internal sealed class GithubCli(string executable) : IGistApi
 {
+    const int MaxBytes = 4_000_000;
+    static async Task<string> ReadBoundedAsync(Stream stream, int max, CancellationTokenSource work)
+    {
+        using var result = new MemoryStream();
+        var buffer = new byte[16384];
+        int n;
+        while ((n = await stream.ReadAsync(buffer, work.Token)) != 0)
+        {
+            if (result.Length + n > max)
+            {
+                work.Cancel();
+                throw new InvalidDataException("GitHub CLI 输出超出大小限制");
+            }
+            result.Write(buffer, 0, n);
+        }
+        return Files.Text(result.ToArray());
+    }
     public async Task<JsonNode> Call(string route, JsonObject? body, CancellationToken stop)
     {
         Need(Path.IsPathFullyQualified(executable) && Path.GetFileName(executable).Equals("gh.exe", StringComparison.OrdinalIgnoreCase));
@@ -23,6 +40,7 @@ internal sealed class GithubCli(string executable) : IGistApi
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            WorkingDirectory = Environment.SystemDirectory,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -32,71 +50,108 @@ internal sealed class GithubCli(string executable) : IGistApi
         foreach (string arg in new[] { "api", "--hostname", "github.com", "--method", body == null ? "GET" : route == "gists" ? "POST" : "PATCH", route })
             info.ArgumentList.Add(arg);
         if (body != null) { info.ArgumentList.Add("--input"); info.ArgumentList.Add("-"); }
-        foreach (string key in new[] { "GH_DEBUG", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST" }) info.Environment.Remove(key);
+        foreach (string key in new[] { "GH_DEBUG", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME" }) info.Environment.Remove(key);
         info.Environment["GH_PROMPT_DISABLED"] = "1";
         info.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
-        using var process = Process.Start(info)!;
+        Process? process = null;
         try
         {
-            var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            process = Process.Start(info) ?? throw new InvalidDataException();
+            var output = ReadBoundedAsync(process.StandardOutput.BaseStream, MaxBytes, deadline);
             var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token);
             if (body != null) await process.StandardInput.WriteAsync(body.ToJsonString().AsMemory(), deadline.Token);
             process.StandardInput.Close();
             await process.WaitForExitAsync(deadline.Token);
             await errors;
+            string text = await output;
             Need(process.ExitCode == 0);
-            return JsonNode.Parse(await output)!;
+            return JsonNode.Parse(text)!;
         }
         catch
         {
-            if (!process.HasExited) process.Kill(true);
+            if (process != null)
+            {
+                try { if (!process.HasExited) process.Kill(true); } catch { }
+            }
             throw new InvalidDataException("GitHub CLI 操作未确认");
+        }
+        finally
+        {
+            process?.Dispose();
         }
     }
 }
 
-internal sealed class GithubTokenApi(Func<string?> readToken, Func<int?>? readProxyPort = null) : IGistApi
+internal sealed class GithubTokenApi(Func<string?> readToken, Func<int?>? readProxyPort = null) : IGistApi, IDisposable
 {
+    const int MaxBytes = 4_000_000;
+    readonly object gate = new();
+    readonly Dictionary<int, System.Net.Http.HttpClient> clients = new();
+    int? preferredRoute;
+    bool disposed;
+    System.Net.Http.HttpClient ClientFor(int? via)
+    {
+        int key = via ?? 0;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (clients.TryGetValue(key, out var existing)) return existing;
+            var handler = new System.Net.Http.SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                UseProxy = via != null,
+                Proxy = via == null ? null : new System.Net.WebProxy("http://127.0.0.1:" + via),
+                ConnectTimeout = TimeSpan.FromSeconds(10),
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            };
+            var client = new System.Net.Http.HttpClient(handler)
+            {
+                BaseAddress = new Uri("https://api.github.com/"),
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("NetworkManager/3.0");
+            clients[key] = client;
+            return client;
+        }
+    }
     public async Task<JsonNode> Call(string route, JsonObject? body, CancellationToken stop)
     {
         string? token = readToken();
         Need(!string.IsNullOrWhiteSpace(token), "未配置 GitHub Token");
         var method = body == null ? System.Net.Http.HttpMethod.Get : route == "gists" ? System.Net.Http.HttpMethod.Post : System.Net.Http.HttpMethod.Patch;
         string? jsonBody = body?.ToJsonString();
-        var ports = new List<int?> { null };
+        var ports = new List<int?>(2) { null };
         if (readProxyPort?.Invoke() is int port and > 0 and <= 65535) ports.Add(port);
+        int? preferred;
+        lock (gate) preferred = preferredRoute;
+        if (preferred != null && ports.Remove(preferred)) ports.Insert(0, preferred);
         Exception? lastError = null;
         foreach (var via in ports)
         {
             stop.ThrowIfCancellationRequested();
-            using var handler = new System.Net.Http.HttpClientHandler
-            {
-                AllowAutoRedirect = false,
-                UseCookies = false,
-                UseDefaultCredentials = false,
-                UseProxy = via != null,
-                Proxy = via == null ? null : new System.Net.WebProxy("http://127.0.0.1:" + via)
-            };
-            using var client = new System.Net.Http.HttpClient(handler) { BaseAddress = new Uri("https://api.github.com/"), Timeout = TimeSpan.FromSeconds(45) };
-            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("NetworkManager/3.0");
+            var client = ClientFor(via);
             using var req = new System.Net.Http.HttpRequestMessage(method, route);
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
             if (jsonBody != null) req.Content = new System.Net.Http.StringContent(jsonBody, Encoding.UTF8, "application/json");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
             System.Net.Http.HttpResponseMessage res;
             try
             {
-                res = await client.SendAsync(req, stop);
+                res = await client.SendAsync(req, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             }
-            catch (Exception ex) when ((ex is System.Net.Http.HttpRequestException or TaskCanceledException) && !stop.IsCancellationRequested)
+            catch (Exception ex) when ((ex is System.Net.Http.HttpRequestException or IOException or OperationCanceledException) && !stop.IsCancellationRequested)
             {
                 lastError = ex;
                 continue;
             }
             using (res)
             {
+                lock (gate) preferredRoute = via;
                 if (!res.IsSuccessStatusCode)
                 {
                     string reason = (int)res.StatusCode switch
@@ -108,18 +163,41 @@ internal sealed class GithubTokenApi(Func<string?> readToken, Func<int?>? readPr
                     };
                     throw new InvalidDataException(reason);
                 }
-                return JsonNode.Parse(await res.Content.ReadAsStringAsync(stop))!;
+                long? contentLength = res.Content.Headers.ContentLength;
+                Need(contentLength == null || contentLength <= MaxBytes, "GitHub API 响应超出大小限制");
+                using var stream = await res.Content.ReadAsStreamAsync(timeout.Token);
+                using var result = new MemoryStream();
+                var buffer = new byte[16384];
+                int n;
+                while ((n = await stream.ReadAsync(buffer, timeout.Token)) != 0)
+                {
+                    Need(result.Length + n <= MaxBytes, "GitHub API 响应超出大小限制");
+                    result.Write(buffer, 0, n);
+                }
+                return JsonNode.Parse(Files.Text(result.ToArray()))!;
             }
         }
         throw new InvalidDataException("无法连接 GitHub API，请检查网络或 Clash 代理状态。", lastError);
     }
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            foreach (var client in clients.Values) client.Dispose();
+            clients.Clear();
+        }
+    }
 }
-internal sealed class AutoGistApi(string ghExe, Func<string?> readToken, Func<int?>? readProxyPort = null) : IGistApi
+internal sealed class AutoGistApi(string ghExe, Func<string?> readToken, Func<int?>? readProxyPort = null) : IGistApi, IDisposable
 {
+    readonly GithubTokenApi tokenApi = new(readToken, readProxyPort);
     public Task<JsonNode> Call(string route, JsonObject? body, CancellationToken stop)
         => !string.IsNullOrWhiteSpace(readToken())
-            ? new GithubTokenApi(readToken, readProxyPort).Call(route, body, stop)
+            ? tokenApi.Call(route, body, stop)
             : new GithubCli(ghExe).Call(route, body, stop);
+    public void Dispose() => tokenApi.Dispose();
 }
 
 public sealed class Remote(IGistApi api)

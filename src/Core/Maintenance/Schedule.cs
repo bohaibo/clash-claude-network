@@ -167,13 +167,15 @@ internal sealed class WindowsTasks : ITasks, ITaskArchive
     {
         Need(d.Actions.Count == 1 && d.Triggers.Count == 1 && d.Actions[1].Type == 0 && d.Triggers[1].Type == 2);
         var t = d.Triggers[1]; var a = d.Actions[1];
+        string rawPath = (string)a.Path;
+        string path = rawPath.Length >= 2 && rawPath[0] == '"' && rawPath[^1] == '"' ? rawPath[1..^1] : rawPath;
         Need(t.Enabled && string.IsNullOrEmpty((string?)t.EndBoundary) &&
-            string.IsNullOrEmpty((string?)t.Repetition.Interval) && a.WorkingDirectory == Path.GetDirectoryName((string)a.Path) &&
+            string.IsNullOrEmpty((string?)t.Repetition.Interval) && a.WorkingDirectory == Path.GetDirectoryName(path) &&
             d.Settings.MultipleInstances == 2 && d.Settings.StartWhenAvailable && d.Settings.ExecutionTimeLimit == "PT4M" &&
             !d.Settings.DisallowStartIfOnBatteries && !d.Settings.StopIfGoingOnBatteries);
         string user = d.Principal.UserId;
         string sid = user.StartsWith("S-1-") ? user : new NTAccount(user).Translate(typeof(SecurityIdentifier)).Value;
-        return new(sid, a.Path, a.Arguments, t.StartBoundary, (int)t.DaysInterval, enabled,
+        return new(sid, path, a.Arguments, t.StartBoundary, (int)t.DaysInterval, enabled,
             d.Principal.LogonType == 3, d.Principal.RunLevel == 1);
     }
     public TaskBackup Capture(Registration expected)
@@ -207,8 +209,10 @@ internal sealed class WindowsTasks : ITasks, ITaskArchive
         var t = d.Triggers.Create(2);
         t.StartBoundary = value.Start; t.DaysInterval = (short)value.Days;
         var a = d.Actions.Create(0);
-        a.Path = value.Exe; a.Arguments = value.Arguments; a.WorkingDirectory = Path.GetDirectoryName(value.Exe);
+        a.Path = value.Exe.Any(char.IsWhiteSpace) ? "\"" + value.Exe + "\"" : value.Exe;
+        a.Arguments = value.Arguments;
+        a.WorkingDirectory = Path.GetDirectoryName(value.Exe);
         Need(Read() == expected && !Busy);
-        folder.RegisterTaskDefinition(Name, d, expected == null ? 2 : 4, value.Sid, null, 3, null);
+        folder.RegisterTaskDefinition(Name, d, expected == null ? 2 : 4, value.Sid, null, 3, $"D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{value.Sid})");
     }
 }

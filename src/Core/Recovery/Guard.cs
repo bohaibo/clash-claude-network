@@ -22,6 +22,7 @@ public sealed record Identity(int Pid,long Birth)
         }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 }
 public sealed record ApplyEvidence(string? ConfigurationId, string Node,string Region,string Snapshot,
@@ -138,7 +139,7 @@ public sealed partial class SnapshotVault
         bool Invoke(RescueAction action,int seconds)
         {
             try { return worker.Run(action,original,TimeSpan.FromSeconds(seconds)); }
-            catch(Exception e) when(e is TimeoutException or IOException or UnauthorizedAccessException) { return false; }
+            catch(Exception e) when(e is not OutOfMemoryException) { return false; }
         }
         bool full,success;
         if (job.String("kind")=="Firewall")

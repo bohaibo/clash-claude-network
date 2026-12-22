@@ -37,6 +37,7 @@ internal sealed class OwnedReconfiguration(LocalStore store, SnapshotVault vault
         var preview = inner.Inspect(request.Snapshot, restore);
         stop.ThrowIfCancellationRequested();
         Need(preview.SystemRecorded);
+        using var scoped = (restore as WindowsRestore)?.UseCancellation(stop);
         var result = inner.Execute(request.Snapshot, request.Snapshot, preview.Approval, restore);
         return Task.FromResult(result.Complete);
     }

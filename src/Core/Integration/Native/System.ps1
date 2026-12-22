@@ -1,4 +1,17 @@
 # Internal functions loaded only by the Windows worker. No automatic execution.
+function Write-AtomicUtf8File([string]$Path,[string]$Content,[switch]$Replace) {
+  if($Replace -and (Test-Path -LiteralPath $Path) -and ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw '拒绝覆盖符号链接。'}
+  $temporary=$Path+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+  $bytes=[Text.UTF8Encoding]::new($false).GetBytes($Content)
+  try{
+    $stream=[IO.File]::Open($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+    if($Replace){Move-Item -LiteralPath $temporary -Destination $Path -Force -ErrorAction Stop}
+    else{[IO.File]::Move($temporary,$Path)}
+  }finally{
+    if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}
+  }
+}
 function Get-ProjectFirewallRules {
  param([string]$PolicyStore='PersistentStore')
  return @(Get-NetFirewallRule -PolicyStore $PolicyStore -ErrorAction Stop | Where-Object {$_.Name -like ($prefix+'*') -or $_.DisplayName -like ($displayPrefix+'*')})
@@ -86,8 +99,7 @@ function Disable-CurrentIpv6Bindings([object[]]$Targets) {
     }
   }
   # Write ahead and accumulate; repeated runs must retain all recovery records.
-  ConvertTo-Json -InputObject @($records) -Depth 3 | Set-Content -LiteralPath ($journal+'.tmp') -Encoding UTF8
-  Move-Item -LiteralPath ($journal+'.tmp') -Destination $journal -Force
+  Write-AtomicUtf8File $journal (ConvertTo-Json -InputObject @($records) -Depth 3) -Replace
   foreach($adapter in $targets){Set-AdapterIpv6Binding $adapter $false}
   $checked=@(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
   $remaining=@($checked | Where-Object {(Get-AdapterIpv6Enabled $_) -eq $true})
@@ -159,7 +171,7 @@ function Save-LocationState {
     $entry.value=$key.GetValue('DisableLocation')
     if($null -eq $entry.value){throw '定位策略在读取期间发生变化，未写入恢复记录。'}
   }
-  $entry | ConvertTo-Json | Set-Content -LiteralPath $record -Encoding UTF8
+  Write-AtomicUtf8File $record ($entry | ConvertTo-Json)
 }
 function Disable-SystemLocation {
   Save-LocationState
@@ -194,7 +206,7 @@ function Restore-SystemLocation {
   }
 }
 function Invoke-IntegrationStep {
-param([Parameter(Mandatory)][ValidateSet('Preflight','SupplementCheck','Snapshot','Manual','System','Firewall','Audit','Supplement','Location','RegionTime','ServiceStartup','Ipv6','LegacyRegion','Languages','Environment','Proxy','WinHttp','Rollback','Repair','Recheck','Incremental','VerifyFirewall','VerifyFirewallWait')][string]$Action,
+param([Parameter(Mandatory)][ValidateSet('Preflight','SupplementCheck','ReapplyCheck','Snapshot','Manual','System','Firewall','Audit','Supplement','Location','RegionTime','ServiceStartup','Ipv6','LegacyRegion','Languages','Environment','Proxy','WinHttp','Rollback','Repair','Recheck','Incremental','VerifyFirewall','VerifyFirewallWait')][string]$Action,
       [string]$stateDir,[string]$coreProgram,[string]$regionCode,[string]$cultureName,[string]$timeZoneId)
 $ErrorActionPreference='Stop'
 $prefix='CCN-Portable-'
@@ -207,13 +219,15 @@ if($Action -in 'VerifyFirewall','VerifyFirewallWait'){
   if((Get-Service clash_verge_service).Status -ne 'Running'){throw '核心服务异常'}
   return
 }
-if($Action -in 'Preflight','SupplementCheck'){
+if($Action -in 'Preflight','SupplementCheck','ReapplyCheck'){
   $null=Assert-FirewallAvailable
   if((Get-Service clash_verge_service).Status -ne 'Running'){throw '核心服务未启动'}
   $core=@(Get-CimInstance Win32_Process -Filter "Name = 'verge-mihomo.exe'")
   if($core.Count -ne 1 -or $core[0].ExecutablePath -ine $coreProgram -or !(Test-Path -LiteralPath $coreProgram -PathType Leaf)){throw '核心身份无法确认'}
   if(@(Get-NetAdapter -ErrorAction Stop | Where-Object {$_.Name -ceq 'Meta'}).Count -gt 1){throw 'Meta 网卡不唯一'}
   if($Action -eq 'SupplementCheck'){
+    Assert-StrictFirewall $coreProgram -AllowAdditionalLocalRules
+  }elseif($Action -eq 'ReapplyCheck' -and (@(Get-ProjectFirewallRules 'PersistentStore').Count -or @(Get-ProjectFirewallRules 'ActiveStore').Count)){
     Assert-StrictFirewall $coreProgram -AllowAdditionalLocalRules
   }else{
     Assert-UnmanagedFirewall
@@ -239,18 +253,25 @@ if($Action -in 'Snapshot','Manual'){
     $values=[ordered]@{};foreach($name in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')){$values[$name]=[Environment]::GetEnvironmentVariable($name,$scope)};$environment[$scope]=$values
   }
   $appFiles=[ordered]@{}
+  $userRoot=[Environment]::GetFolderPath('UserProfile')
+  if((Get-Item -LiteralPath $userRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '用户目录不能是符号链接。'}
   foreach($relative in @('.gitconfig','.npmrc','.docker\config.json')){
-    $path=Join-Path ([Environment]::GetFolderPath('UserProfile')) $relative
-    $entry=@{path=$path;exists=(Test-Path -LiteralPath $path);copy=('app-'+($appFiles.Count)+'.original')}
+    $path=Join-Path $userRoot $relative
+    $parent=Split-Path -Parent $path
+    if((Test-Path -LiteralPath $parent) -and ((Get-Item -LiteralPath $parent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw ('配置目录不能是符号链接：'+$relative)}
+    $exists=Test-Path -LiteralPath $path
+    if($exists -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw ('配置文件不能是符号链接：'+$relative)}
+    $entry=@{path=$path;exists=$exists;copy=('app-'+($appFiles.Count)+'.original')}
     if($entry.exists){Copy-Item -LiteralPath $path -Destination (Join-Path $stateDir $entry.copy)};$appFiles[$relative]=$entry
   }
-  & (Join-Path ([Environment]::SystemDirectory) "netsh.exe") winhttp dump | Set-Content -LiteralPath (Join-Path $stateDir 'winhttp.txt') -Encoding UTF8
+  $winhttpDump=(& (Join-Path ([Environment]::SystemDirectory) "netsh.exe") winhttp dump) -join "`r`n"
   if($LASTEXITCODE -ne 0){throw "WinHTTP 备份失败"}
+  Write-AtomicUtf8File (Join-Path $stateDir 'winhttp.txt') $winhttpDump -Replace
   $firewallFile=Join-Path $stateDir 'firewall.wfw'
   if(Test-Path -LiteralPath $firewallFile){Remove-Item -LiteralPath $firewallFile -Force}
   & (Join-Path ([Environment]::SystemDirectory) "netsh.exe") advfirewall export $firewallFile | Out-Null
   if($LASTEXITCODE -ne 0){throw '防火墙导出失败，未改动任何系统设置。'}
-  [ordered]@{timezone=(Get-TimeZone).Id;culture=(Get-Culture).Name;languages=@(Get-WinUserLanguageList);serviceStartupType=(Get-Service clash_verge_service).StartType.ToString();
+  $systemJson=[ordered]@{timezone=(Get-TimeZone).Id;culture=(Get-Culture).Name;languages=@(Get-WinUserLanguageList);serviceStartupType=(Get-Service clash_verge_service).StartType.ToString();
     ipv6=$ipValue;
     bindings=@(Get-NetAdapter -IncludeHidden -ErrorAction Stop | ForEach-Object {
       $adapter=$_
@@ -258,7 +279,8 @@ if($Action -in 'Snapshot','Manual'){
     firewallProfiles=@(Get-NetFirewallProfile | Select-Object Name,DefaultOutboundAction);
     enabledOutboundRules=@(Get-EnabledOutboundAllowRules | Select-Object -ExpandProperty Name);
     projectFirewallRules=@(Get-ProjectFirewallRules | ForEach-Object {Get-ProjectFirewallState $_});
-    proxy=$proxy;environment=$environment;appFiles=$appFiles} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $file -Encoding UTF8
+    proxy=$proxy;environment=$environment;appFiles=$appFiles} | ConvertTo-Json -Depth 12
+  Write-AtomicUtf8File $file $systemJson
   return
 }
 if($Action -eq 'Repair'){
@@ -308,14 +330,19 @@ if($Action -eq 'Supplement'){
   # Local rollback only undoes this run, leaving previous protection in place.
   $outbound=@(Get-EnabledOutboundAllowRules | Where-Object {$_.Name -notlike 'CCN-Portable-*' -and $_.DisplayName -notlike 'Claude network *'})
   $adapters=@(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object {(Get-AdapterIpv6Enabled $_) -eq $true})
+  $regionTimeStarted=$false
   try{
     Disable-NonProjectOutboundRules $saved $stateDir -Targets $outbound
     Disable-CurrentIpv6Bindings -Targets $adapters
     Assert-StrictFirewall -coreProgram ([string]$plan.core_program)
+    $regionTimeStarted=$true
     Set-SystemRegionTime $stateDir $RegionCode $CultureName $TimeZoneId
     Disable-SystemLocation
   }catch{
     $failure=$_
+    if($regionTimeStarted){
+      try{Restore-SystemRegionTime $stateDir}catch{Write-Warning '本次区域/时间回滚未完成，请使用菜单 2 恢复。'}
+    }
     try{if($outbound.Count){$outbound | Enable-NetFirewallRule -ErrorAction Stop}}catch{Write-Warning '本次出站规则回滚未完成，请使用菜单 2 恢复。'}
     foreach($adapter in $adapters){
       try{Set-AdapterIpv6Binding $adapter $true}catch{Write-Warning '本次网卡回滚未完成，请使用菜单 2 恢复。'}
@@ -374,16 +401,20 @@ if($Action -eq "WinHttp"){
   # the first command, so exec failed on a dump this project itself produced.
   # Re-write a BOM-free copy before replaying it.
   $dumpFile=Join-Path $stateDir 'winhttp.txt'
-  $execFile=Join-Path $stateDir 'winhttp.exec.txt'
   $dumpText=Get-Content -LiteralPath $dumpFile -Raw -Encoding UTF8
-  [IO.File]::WriteAllText($execFile,$dumpText,(New-Object System.Text.UTF8Encoding($false)))
   $commands=@($dumpText -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_ -and !$_.StartsWith('#')})
   if($commands.Count -lt 3 -or $commands[0] -ine 'pushd winhttp' -or $commands[-1] -ine 'popd'){throw 'WinHTTP 恢复记录不完整'}
   foreach($command in $commands[1..($commands.Count-2)]){
     if($command -notmatch '^(?:reset proxy|set (?:proxy|advproxy|tracing|proxysettingperuser)(?: .*)?)$'){throw '未知 WinHTTP 命令'}
   }
-  & (Join-Path ([Environment]::SystemDirectory) "netsh.exe") exec $execFile | Out-Null
-  if($LASTEXITCODE -ne 0){throw 'WinHTTP 还原失败，请查看保留的导出文件。'}
+  $execFile=Join-Path $stateDir 'winhttp.exec.txt'
+  try{
+    Write-AtomicUtf8File $execFile $dumpText -Replace
+    & (Join-Path ([Environment]::SystemDirectory) "netsh.exe") exec $execFile | Out-Null
+    if($LASTEXITCODE -ne 0){throw 'WinHTTP 还原失败，请查看保留的导出文件。'}
+  }finally{
+    if(Test-Path -LiteralPath $execFile){Remove-Item -LiteralPath $execFile -Force -ErrorAction SilentlyContinue}
+  }
   return
 }
 if($Action -eq 'System'){
@@ -404,6 +435,15 @@ if($LASTEXITCODE -ne 0){throw 'WinHTTP 代理重置失败。'}
 }
 if($Action -ne 'Firewall'){throw '未知系统操作'}
 $null=Assert-FirewallAvailable
+if(@(Get-ProjectFirewallRules 'PersistentStore').Count -or @(Get-ProjectFirewallRules 'ActiveStore').Count){
+  Assert-StrictFirewall $coreProgram -AllowAdditionalLocalRules
+  $tun=Get-NetAdapter | Where-Object {$_.Name -eq 'Meta'}
+  if(@($tun).Count -ne 1){throw '找不到 Meta TUN 网卡，或者存在多个同名网卡。改防火墙之前必须先确认实际网卡。'}
+  Disable-NonProjectOutboundRules $saved $stateDir
+  Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Block
+  Assert-StrictFirewall $coreProgram -WaitForTun
+  return
+}
 Assert-UnmanagedFirewall
 $tun=Get-NetAdapter | Where-Object {$_.Name -eq 'Meta'}
 if(@($tun).Count -ne 1){throw '找不到 Meta TUN 网卡，或者存在多个同名网卡。改防火墙之前必须先确认实际网卡。'}

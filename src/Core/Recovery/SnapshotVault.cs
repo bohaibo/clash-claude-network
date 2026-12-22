@@ -179,30 +179,46 @@ public sealed partial class SnapshotVault
         if (Exists(Point(id))) id += "-" + Guid.NewGuid().ToString("N")[..8];
         var stage = Child(Points, ".staging-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
-        var hashes = new Dictionary<string,string>(Names);
-        var extras = new Dictionary<string,string>(Names);
-        foreach (var (raw,bytes) in image.Client)
+        try
         {
-            var name = Relative(raw);
-            if (VolatileClient(name)) continue;
-            var path = Child(stage,"client/"+name);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            Atomic(path,bytes,false);
-            hashes.Add(name,Hash(bytes));
+            var hashes = new Dictionary<string,string>(Names);
+            var extras = new Dictionary<string,string>(Names);
+            foreach (var (raw,bytes) in image.Client)
+            {
+                var name = Relative(raw);
+                if (VolatileClient(name)) continue;
+                var path = Child(stage,"client/"+name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                Atomic(path,bytes,false);
+                hashes.Add(name,Hash(bytes));
+            }
+            foreach (var (raw,bytes) in image.Records)
+            {
+                var name = Leaf(raw);
+                Require(!Runtime(name) && !Names.Equals(name,"manifest.json"));
+                Atomic(Child(stage,name),bytes,false);
+                extras.Add(name,Hash(bytes));
+            }
+            Save(Child(stage,"manifest.json"),new {computer=owner.Computer,user_sid=owner.Sid,client_root=owner.ClientRoot,
+                time=stamp.ToString("O"),kind,coverage=new {},node=image.Node,captured_configured=image.Configured,
+                sha256=hashes,extra_sha256=extras},false);
+            VerifyAt(stage,id);
+            AtomicReplacement.Retry(() => Directory.Move(stage,Point(id)));
+            return id;
         }
-        foreach (var (raw,bytes) in image.Records)
+        catch
         {
-            var name = Leaf(raw);
-            Require(!Runtime(name) && !Names.Equals(name,"manifest.json"));
-            Atomic(Child(stage,name),bytes,false);
-            extras.Add(name,Hash(bytes));
+            try
+            {
+                if (Exists(stage))
+                {
+                    CheckTree(stage);
+                    AtomicReplacement.Retry(() => Directory.Delete(stage,true));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            throw;
         }
-        Save(Child(stage,"manifest.json"),new {computer=owner.Computer,user_sid=owner.Sid,client_root=owner.ClientRoot,
-            time=stamp.ToString("O"),kind,coverage=new {},node=image.Node,captured_configured=image.Configured,
-            sha256=hashes,extra_sha256=extras},false);
-        VerifyAt(stage,id);
-        AtomicReplacement.Retry(() => Directory.Move(stage,Point(id)));
-        return id;
     }
 
     // Append only newly managed items. An interrupted append cannot replace existing bytes.
@@ -223,14 +239,29 @@ public sealed partial class SnapshotVault
             if (Exists(dest)) Require(Hash(File.ReadAllBytes(dest)) == Hash(data));
         }
         VerifyCore(id, additions.Keys.ToHashSet(StringComparer.Ordinal));
-        foreach (var (name,data) in additions)
+        var written = new List<string>();
+        try
         {
-            var dest = Child(folder,name);
-            if (!Exists(dest)) Atomic(dest,data,false);
-            extras[name]=Hash(data);
+            foreach (var (name,data) in additions)
+            {
+                var dest = Child(folder,name);
+                if (!Exists(dest))
+                {
+                    Atomic(dest,data,false);
+                    written.Add(dest);
+                }
+                extras[name]=Hash(data);
+            }
+            VerifyAt(folder,id,null,m);
+            Save(path,m);
         }
-        VerifyAt(folder,id,null,m);
-        Save(path,m);
+        catch
+        {
+            foreach (var dest in written)
+                try { if (File.Exists(dest)) AtomicReplacement.Retry(() => File.Delete(dest)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
         VerifyCore(id);
     }
 
@@ -356,8 +387,8 @@ public sealed partial class SnapshotVault
         var folder=Point(id);
         CheckTree(folder);
         var quarantine=Child(Points,".removed-"+Guid.NewGuid().ToString("N"));
-        Directory.Move(folder,quarantine);
+        AtomicReplacement.Retry(() => Directory.Move(folder,quarantine));
         CheckTree(quarantine);
-        Directory.Delete(quarantine,true);
+        AtomicReplacement.Retry(() => Directory.Delete(quarantine,true));
     }
 }

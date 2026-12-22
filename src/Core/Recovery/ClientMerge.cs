@@ -114,11 +114,12 @@ public static class ClientMerge
     private static string? Script(Map row) => row.Object("option").Value("script");
 
     public static RestoreTargets Plan(Verified point,IReadOnlyDictionary<string,byte[]> now,
-        IReadOnlySet<string>? generated=null)
+        IReadOnlySet<string>? generated=null,bool removeManagedChains=true)
     {
         var profiles=Parse(now["profiles.yaml"]);
         var current=Index(profiles);
-        var old=Index(Parse(point.Client["profiles.yaml"]));
+        var savedProfiles=Parse(point.Client["profiles.yaml"]);
+        var old=Index(savedProfiles);
         var active=profiles.Value("current");
         if (active!=null) _=Parse(now[Source(current[active])]);
         var writes=new Dictionary<string,byte[]>(Names);
@@ -174,6 +175,41 @@ public static class ClientMerge
             }
             else options.Children.Remove("script");
             if (!keepOption && options.Children.Count==0) item.Children.Remove("option");
+        }
+
+        // Remove post-snapshot tool-generated managed chain profiles and restore the active subscription cleanly.
+        var managedChains=new Dictionary<string,string>(StringComparer.Ordinal);
+        if (removeManagedChains)
+            foreach (var (uid,item) in current)
+            {
+                if (owned.ContainsKey(uid) || old.ContainsKey(uid)) continue;
+                if (item.Value("type")!="local" || item.Value("file")==null || Script(item)!=null) continue;
+                var path=Source(item);
+                if (!uid.StartsWith("ManagedChain",StringComparison.Ordinal) && generated?.Contains(path)!=true) continue;
+                if (!now.TryGetValue(path,out var bytes) || writes.ContainsKey(path)) continue;
+                if (current.Values.Count(x=>x.Value("file")!=null && Names.Equals(Source(x),path))!=1) continue;
+                if (Parse(bytes).Get("x-portable-chain") is Map) managedChains.Add(uid,path);
+            }
+        foreach (var (uid,path) in managedChains)
+            if (uid!=active) owned.Add(uid,path);
+        if (active!=null && managedChains.TryGetValue(active,out var activePath))
+        {
+            bool Runnable(string id) =>
+                current.TryGetValue(id,out var row) && !owned.ContainsKey(id) && !managedChains.ContainsKey(id) &&
+                row.Value("type") is "remote" or "local" && row.Value("file")!=null && now.ContainsKey(Source(row));
+            string? oldActive=savedProfiles.Value("current");
+            string? nextActive=oldActive!=null && Runnable(oldActive) ? oldActive :
+                profiles.Array("items").Children.OfType<Map>().Select(x=>x.Required("uid"))
+                    .FirstOrDefault(id=>Runnable(id) && current[id].Value("type")=="remote") ??
+                profiles.Array("items").Children.OfType<Map>().Select(x=>x.Required("uid"))
+                    .FirstOrDefault(id=>Runnable(id) && current[id].Value("type")=="local");
+            if (nextActive!=null)
+            {
+                _=Parse(now[Source(current[nextActive])]);
+                owned.Add(active,activePath);
+                active=nextActive;
+                profiles.Children["current"]=new ScalarNode(nextActive);
+            }
         }
 
         string? pinned=null;

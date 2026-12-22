@@ -89,13 +89,25 @@ public static class Regions
             if (runes[i - 1] is >= 0 and < 26 && runes[i] is >= 0 and < 26)
                 codes.Add($"{(char)(65 + runes[i - 1])}{(char)(65 + runes[i])}");
         string lower = name.ToLowerInvariant();
+        string stripped = name;
         foreach (var pair in Model.Catalog["names"]!.AsObject().OrderByDescending(p => p.Key.Length))
         {
             if (!lower.Contains(pair.Key, StringComparison.Ordinal)) continue;
+            bool ascii = pair.Key.All(c => c < 128);
+            if (!ascii)
+            {
+                codes.Add(pair.Value!.GetValue<string>());
+                lower = lower.Replace(pair.Key, " ", StringComparison.Ordinal);
+                stripped = Regex.Replace(stripped, Regex.Escape(pair.Key), " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                continue;
+            }
+            string pattern = @"(?<![a-z])" + Regex.Escape(pair.Key) + @"(?![a-z])";
+            if (!Regex.IsMatch(lower, pattern, RegexOptions.CultureInvariant)) continue;
             codes.Add(pair.Value!.GetValue<string>());
-            lower = lower.Replace(pair.Key, " ", StringComparison.Ordinal);
+            lower = Regex.Replace(lower, pattern, " ", RegexOptions.CultureInvariant);
+            stripped = Regex.Replace(stripped, pattern, " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
-        foreach (Match m in Regex.Matches(name, @"(?<![A-Za-z])([A-Za-z]{2})(?![A-Za-z])"))
+        foreach (Match m in Regex.Matches(stripped, @"(?<![A-Za-z])([A-Z]{2}|[a-z]{2})(?![A-Za-z])"))
             codes.Add(m.Groups[1].Value.ToUpperInvariant());
         codes.IntersectWith(iso);
         return codes.Count == 1 ? codes.Single() : null;

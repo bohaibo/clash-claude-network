@@ -62,7 +62,7 @@ function secureMain(config,data,node,group) {
   // Keep existing groups untouched: this project only guarantees that its own pinned
   // group has no DIRECT/REJECT. Rebuilding every subscription-owned group would
   // rewrite structure the user did not authorize changing.
-  config['proxy-groups'] = (config['proxy-groups'] || []).filter(g => g.name !== group);
+  config['proxy-groups'] = (config['proxy-groups'] || []).filter(g => g.name !== group && !(data.chainPin && g.name === 'Chain-Exit'));
   config['proxy-groups'].push({name:group,type:'select',proxies:[node]});
   config['rule-providers'] = config['rule-providers'] || {};
   for (const provider of Object.values(config['rule-providers'])) if (provider.type === 'http') provider.proxy = group;
@@ -74,6 +74,11 @@ function secureMain(config,data,node,group) {
   config['rule-providers']['strict-lancidr'] = {type:'inline',behavior:'ipcidr',payload:data.lanCidrs};
   Object.assign(config['rule-providers'],data.lanProviderOverrides);
   delete config['prepend-rules']; delete config['append-rules'];
+  delete config.hosts;
+  delete config['geo-auto-update'];
+  delete config['geo-update-interval'];
+  delete config['geox-url'];
+  delete config['sub-rules'];
   config.rules = [
     ...data.lan,
     'RULE-SET,strict-private-domain,DIRECT',
@@ -129,15 +134,18 @@ function secureMain(config,data,node,group) {
     'proxy-server-nameserver':domestic,
     nameserver:overseas,'nameserver-policy':policy,
     'direct-nameserver':domestic,'direct-nameserver-follow-policy':false,
-    'respect-rules':true,'use-system-hosts':false
+    'respect-rules':true,'use-system-hosts':false,'use-hosts':false
   };
   config.ipv6 = false;
   if (data.chainNodeDns) config.dns['proxy-server-nameserver-policy'] = data.chainNodeDns;
+  const rawMtu = config.tun && config.tun.mtu;
+  const tunMtu = Number.isInteger(rawMtu) && rawMtu > 0 ? { mtu: rawMtu } : {};
   config.tun = {
-    ...(config.tun || {}),enable:true,stack:'mixed',
+    enable:true,stack:'mixed',
     'auto-route':true,'auto-detect-interface':true,'strict-route':true,
     'dns-hijack':['any:53','tcp://any:53'],
-    'inet6-address':[]
+    'inet6-address':[],
+    ...tunMtu
   };
   const skipDomain = ['+.lan','+.local'];
   if (data.tempDirect && Array.isArray(data.tempDirect.skipSniffDomains)) {

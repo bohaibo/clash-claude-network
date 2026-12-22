@@ -63,6 +63,7 @@ internal sealed partial class SelectionForm : StackPanel
     readonly PasswordBox account = new(), password = new();
     readonly Dictionary<FrameworkElement, FrameworkElement> rows = new();
     readonly Dictionary<int, (string? First, string? Front, string? Last, string? Exit, string Name, string Region, string Search, string Id)> drafts = new();
+    readonly Dictionary<int, FrontOption?> unifiedFrontDrafts = new();
     Subscription[] sources = [];
     int previous = -1;
     readonly TextBox uid = new();
@@ -75,7 +76,8 @@ internal sealed partial class SelectionForm : StackPanel
     string[] Nodes(ComboBox source, bool group = false)
     {
         if (ResolveSubscription(source) is not Subscription sub || sub.Profile[group ? "proxy-groups" : "proxies"] is not System.Text.Json.Nodes.JsonArray rows) return [];
-        return rows.Select(n => n?["name"]?.GetValue<string>()).OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
+        var raw = rows.Select(n => n?["name"]?.GetValue<string>()).OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
+        return group ? raw : Topology.SelectableNodes(raw);
     }
     void PopulateFrontUnified(FrontOption? prefer = null)
     {
@@ -100,17 +102,15 @@ internal sealed partial class SelectionForm : StackPanel
             }
             if (sub.Profile["proxies"] is System.Text.Json.Nodes.JsonArray proxies)
             {
-                foreach (var node in proxies)
-                {
-                    string? pName = node?["name"]?.GetValue<string>();
-                    if (!string.IsNullOrWhiteSpace(pName))
-                        list.Add(new FrontOption(pName, false, pName));
-                }
+                var names = Topology.SelectableNodes(proxies.Select(n => n?["name"]?.GetValue<string>()).OfType<string>());
+                foreach (var pName in names)
+                    list.Add(new FrontOption(pName, false, pName));
             }
         }
         frontUnified.ItemsSource = list;
         if (keep != null)
-            frontUnified.SelectedItem = list.FirstOrDefault(x => x.Name == keep.Name && x.Automatic == keep.Automatic);
+            frontUnified.SelectedItem = list.FirstOrDefault(x => x.Name == keep.Name && x.Automatic == keep.Automatic)
+                ?? list.FirstOrDefault(x => string.Equals(x.Display, keep.Display, StringComparison.Ordinal));
     }
     public SelectionForm()
     {
@@ -128,6 +128,7 @@ internal sealed partial class SelectionForm : StackPanel
             rows.Add(control, line);
             Children.Add(line);
         }
+        AutomationProperties.SetName(regionPicker, "出口地区预设");
         regionPicker.ItemsSource = RegionPresets.Select(p => p.Label).ToArray();
         regionPicker.SelectionChanged += (_, _) =>
         {
@@ -346,6 +347,7 @@ internal sealed partial class SelectionForm : StackPanel
         string filter = search.Text;
         var entry = frontSource.SelectedValue as string;
         var hop = front.SelectedItem as string;
+        var hopUnified = frontUnified.SelectedItem as FrontOption;
         changing = true;
         sources = values;
         frontSource.ItemsSource = exitSource.ItemsSource = values;
@@ -378,12 +380,23 @@ internal sealed partial class SelectionForm : StackPanel
             changing = false;
             Notify();
         }
+        if (simplifiedUi && mode.SelectedIndex is >= 1 and <= 4 && entry != null && hopUnified != null)
+        {
+            changing = true;
+            frontSource.SelectedValue = values.Count(s => s.Id == entry) == 1 ? entry : null;
+            if (frontSource.SelectedValue is string fsid)
+                frontSource.SelectedItem = values.FirstOrDefault(s => s.Id == fsid);
+            PopulateFrontUnified(hopUnified);
+            changing = false;
+            Notify();
+        }
         if (mode.SelectedIndex == 7 && prior != null && !previousChoice.Items.OfType<SavedSelection>().Any(p => p.Id == prior.Id))
             importNote.Text = prior.Value.Imported != null ? "原导入配置已不存在，请重新选择。" : prior.Value.Static != null ? "原静态代理已不存在，请重新选择。" : "原配置已不存在，请重新选择。";
     }
     public void Reset()
     {
         drafts.Clear();
+        unifiedFrontDrafts.Clear();
         previous = -1;
         Switch();
     }
@@ -396,6 +409,8 @@ internal sealed partial class SelectionForm : StackPanel
         var prevFrontOpt = frontUnified.SelectedItem as FrontOption;
         if (previous is >= 0 and <= 2)
             drafts[previous] = (frontSource.SelectedValue as string, front.SelectedItem as string, exitSource.SelectedValue as string, exit.SelectedItem as string, name.Text, region.Text, search.Text, uid.Text);
+        if (simplifiedUi && previous is >= 1 and <= 4)
+            unifiedFrontDrafts[previous] = prevFrontOpt;
         previous = i;
         previousChoice.SelectedIndex = -1;
         refetch.IsEnabled = false;
@@ -438,7 +453,10 @@ internal sealed partial class SelectionForm : StackPanel
         if (frontSubId != null) frontSource.SelectedItem = sources.FirstOrDefault(s => s.Id == frontSubId);
         front.ItemsSource = Nodes(frontSource, i is 2 or 4);
         front.SelectedItem = saved ? draft.Front : null;
-        PopulateFrontUnified(saved && draft.Front != null ? new FrontOption(draft.Front, i is 2 or 4, draft.Front) : prevFrontOpt);
+        FrontOption? preferUnified = unifiedFrontDrafts.TryGetValue(i, out var savedUnified) && savedUnified != null
+            ? savedUnified
+            : (saved && draft.Front != null ? new FrontOption(draft.Front, i is 2 or 4, draft.Front) : prevFrontOpt);
+        PopulateFrontUnified(preferUnified);
         string? exitSubId = saved ? draft.Last : (sources.Length == 1 ? sources[0].Id : (simplifiedUi && i is >= 0 and <= 2 && prevExitSub != null && sources.Any(s => s.Id == prevExitSub) ? prevExitSub : null));
         exitSource.SelectedValue = exitSubId;
         if (exitSubId != null) exitSource.SelectedItem = sources.FirstOrDefault(s => s.Id == exitSubId);
@@ -597,13 +615,13 @@ internal sealed partial class SelectionForm : StackPanel
     internal void VerifyUnifiedFirstHop(Action<bool, string> require)
     {
         var baseSub = Samples.Input(1).Sources[0];
-        var sub1 = baseSub with { Id = "kitty", Name = "Kitty Network" };
+        var sub1 = baseSub with { Id = "front-sub", Name = "Front Subscription" };
         var sub2 = baseSub with { Id = "other", Name = "Other Sub" };
         Load([sub1, sub2]);
         tabAdvanced.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         require(rows[frontUnified].Visibility == Visibility.Visible && rows[front].Visibility == Visibility.Collapsed, "unified first-hop shown in simplified chain mode");
         require(advFrontRow?.Visibility == Visibility.Collapsed, "redundant front kind row hidden for subscription exit");
-        frontSource.SelectedValue = "kitty";
+        frontSource.SelectedValue = "front-sub";
         var items = frontUnified.Items.Cast<FrontOption>().ToArray();
         require(items.Length >= 2 && items[0].Automatic && items[0].Display.StartsWith("⚡ 自动组 · "), "auto group listed first");
         require(items.Any(x => !x.Automatic), "individual nodes listed after auto groups");
@@ -612,10 +630,10 @@ internal sealed partial class SelectionForm : StackPanel
         exit.SelectedIndex = 0;
         region.Text = "JP";
         var autoChoice = Read().Value;
-        require(autoChoice.Front?.Automatic == true && autoChoice.Front.Subscription == "kitty", "selected auto group resolves automatic pick");
+        require(autoChoice.Front?.Automatic == true && autoChoice.Front.Subscription == "front-sub", "selected auto group resolves automatic pick");
         advExitKind.SelectedIndex = 1;
         require(advFrontRow?.Visibility == Visibility.Visible && mode.SelectedIndex == 3, "static exit defaults to relayed mode");
-        require(frontSource.SelectedValue as string == "kitty", "switching to static exit preserves front subscription");
+        require(frontSource.SelectedValue as string == "front-sub", "switching to static exit preserves front subscription");
         require(frontUnified.SelectedItem is FrontOption opt && opt.Automatic, "switching to static exit preserves auto group selection");
         Reset();
         tabSingle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

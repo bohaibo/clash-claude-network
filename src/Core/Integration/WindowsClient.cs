@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using NetworkManager.Core.Recovery;
 using NetworkManager.Core.Configuration;
 using static NetworkManager.Core.Integration.Check;
@@ -52,6 +55,125 @@ public sealed record EnvironmentView(string Root, ImageId Core, ImageId? Desktop
 
 internal sealed class WindowsClient(string root, LocalStore local, ImageId core) : ICandidateCheck
 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFO
+    {
+        public int cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern SafeProcessHandle OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(SafeProcessHandle ProcessHandle, uint DesiredAccess, out SafeAccessTokenHandle TokenHandle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool DuplicateTokenEx(SafeAccessTokenHandle hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes,
+        int ImpersonationLevel, int TokenType, out SafeAccessTokenHandle phNewToken);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcessWithTokenW(SafeAccessTokenHandle hToken, uint dwLogonFlags, string? lpApplicationName,
+        StringBuilder? lpCommandLine, uint dwCreationFlags, IntPtr lpEnvironment, string? lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle handle, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafePipeHandle CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    static bool IsElevated()
+    {
+        using var user = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    static bool PipeOwnedBy(string name, HashSet<uint> corePids)
+    {
+        const uint FILE_READ_ATTRIBUTES = 0x0080;
+        const uint FILE_SHARE_READ_WRITE = 0x0003;
+        const uint OPEN_EXISTING = 3;
+        const int ERROR_PIPE_BUSY = 231;
+        string full = @"\\.\pipe\" + name;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            using var handle = CreateFileW(full, FILE_READ_ATTRIBUTES, FILE_SHARE_READ_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            if (!handle.IsInvalid)
+                return GetNamedPipeServerProcessId(handle, out uint pid) && corePids.Contains(pid);
+            int error = Marshal.GetLastWin32Error();
+            if (error == ERROR_PIPE_BUSY && attempt == 0) { Thread.Sleep(25); continue; }
+            return false;
+        }
+        return false;
+    }
+
+    static bool TryStartViaShell(string path, string workDir)
+    {
+        try
+        {
+            var hwnd = GetShellWindow();
+            if (hwnd == IntPtr.Zero) return false;
+            _ = GetWindowThreadProcessId(hwnd, out uint shellPid);
+            if (shellPid == 0) return false;
+            using (var proc = Process.GetProcessById((int)shellPid))
+                if (proc.HasExited || !Files.Names.Equals(proc.ProcessName, "explorer")) return false;
+            const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+            const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+            const uint TOKEN_DUPLICATE = 0x0002;
+            const uint TOKEN_QUERY = 0x0008;
+            const uint TOKEN_ADJUST_DEFAULT = 0x0080;
+            const uint TOKEN_ADJUST_SESSIONID = 0x0100;
+            using var shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shellPid);
+            if (shell.IsInvalid) return false;
+            if (!OpenProcessToken(shell, TOKEN_DUPLICATE | TOKEN_QUERY, out var shellToken)) return false;
+            using (shellToken)
+            {
+                if (!DuplicateTokenEx(shellToken,
+                    TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                    IntPtr.Zero, 2, 1, out var primary)) return false;
+                using (primary)
+                {
+                    var si = new STARTUPINFO
+                    {
+                        cb = Marshal.SizeOf<STARTUPINFO>(),
+                        dwFlags = 1,
+                        wShowWindow = 0
+                    };
+                    var commandLine = new StringBuilder($"\"{path}\"");
+                    if (!CreateProcessWithTokenW(primary, 0, path, commandLine, 0, IntPtr.Zero, workDir, ref si, out var pi))
+                        return false;
+                    try { return pi.hProcess != IntPtr.Zero && pi.dwProcessId != 0; }
+                    finally
+                    {
+                        if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                        if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     internal static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "io.github.clash-verge-rev.clash-verge-rev");
     internal static EnvironmentView Discover(string root, bool service)
@@ -62,9 +184,16 @@ internal sealed class WindowsClient(string root, LocalStore local, ImageId core)
                 using (process)
                     try { if (!process.HasExited) images.Add(ImageId.From(process)); }
                     catch (InvalidOperationException) { }
-        using var user = System.Security.Principal.WindowsIdentity.GetCurrent();
-        bool admin = new System.Security.Principal.WindowsPrincipal(user).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
-        return EnvironmentView.Inspect(root, images, Directory.GetFiles(@"\\.\pipe\", "verge-mihomo-*").Select(p => Path.GetFileName(p)!), admin, service);
+        bool admin = IsElevated();
+        var corePids = images
+            .Where(p => Files.Names.Equals(Path.GetFileName(p.Path), "verge-mihomo.exe"))
+            .Select(p => (uint)p.Process.Pid)
+            .ToHashSet();
+        var rawPipes = Directory.GetFiles(@"\\.\pipe\", "verge-mihomo-*").Select(p => Path.GetFileName(p)!);
+        var pipes = corePids.Count == 0
+            ? rawPipes
+            : rawPipes.Where(name => PipeOwnedBy(name, corePids));
+        return EnvironmentView.Inspect(root, images, pipes, admin, service);
     }
     internal static async Task Stop(ImageId observed, CancellationToken stop)
     {
@@ -90,10 +219,12 @@ internal sealed class WindowsClient(string root, LocalStore local, ImageId core)
     {
         That(Path.GetFileName(observed.Path).Equals("clash-verge.exe", StringComparison.OrdinalIgnoreCase));
         using var pin = observed.Pin();
+        string workDir = Path.GetDirectoryName(observed.Path)!;
+        if (IsElevated() && TryStartViaShell(observed.Path, workDir)) return;
         using var child = Process.Start(new ProcessStartInfo(observed.Path)
         {
             UseShellExecute = false,
-            WorkingDirectory = Path.GetDirectoryName(observed.Path)!,
+            WorkingDirectory = workDir,
             WindowStyle = ProcessWindowStyle.Hidden
         });
         That(child != null);
@@ -204,7 +335,11 @@ internal static class Worker
         }
         finally
         {
-            if (!child.HasExited) { child.Kill(true); That(child.WaitForExit(5000)); }
+            try
+            {
+                if (!child.HasExited) { child.Kill(true); child.WaitForExit(5000); }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException) { }
         }
     }
 }

@@ -13,7 +13,7 @@ namespace NetworkManager.Core.Integration;
 internal enum NativeStep
 {
     Preflight, Snapshot, Manual, System, Firewall, Audit, Supplement, Location, RegionTime, ServiceStartup,
-    Ipv6, LegacyRegion, Languages, Environment, Proxy, WinHttp, Rollback, Repair, Recheck, Incremental, SupplementCheck, VerifyFirewall, VerifyFirewallWait
+    Ipv6, LegacyRegion, Languages, Environment, Proxy, WinHttp, Rollback, Repair, Recheck, Incremental, SupplementCheck, ReapplyCheck, VerifyFirewall, VerifyFirewallWait
 }
 
 internal static class WindowsSystem
@@ -24,7 +24,8 @@ internal static class WindowsSystem
         That(Enum.IsDefined(operation) && Path.IsPathFullyQualified(directory) && Directory.Exists(directory));
         Files.CheckTree(directory);
         var profile = Regions.Resolve(region);
-        var request = new { action = operation.ToString(), failure = Files.Child(new LocalStore(AppContext.BaseDirectory).Root, "native-failure-" + Guid.NewGuid().ToString("N") + ".json"), directory, core, region, culture = profile.Str("culture"), zone = profile.Str("timezone_id") };
+        var storeRoot = new LocalStore(AppContext.BaseDirectory).Root;
+        var request = new { action = operation.ToString(), failure = Files.Child(storeRoot, "native-failure-" + Guid.NewGuid().ToString("N") + ".json"), directory, core, region, culture = profile.Str("culture"), zone = profile.Str("timezone_id") };
         var code = string.Join("\n", new[] { "Firewall", "Region", "System" }.Select(n => Files.Text(BrowserPolicy.Resource("Native." + n + ".ps1"))));
         const string driver = """
         $ErrorActionPreference='Stop'
@@ -54,7 +55,23 @@ internal static class WindowsSystem
         };
         info.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules");
         string input = Convert.ToBase64String(Encoding.UTF8.GetBytes(code)) + "\n" + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(request)) + "\n";
-        await Worker.Run(info, TimeSpan.FromSeconds(110), stop, input: input);
+        try { await Worker.Run(info, TimeSpan.FromSeconds(110), stop, input: input); }
+        finally { PruneFailureLogs(storeRoot); }
+    }
+    static void PruneFailureLogs(string storeRoot)
+    {
+        try
+        {
+            var old = new DirectoryInfo(storeRoot)
+                .EnumerateFiles("native-failure-*.json")
+                .Where(f => !f.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ThenByDescending(f => f.Name, StringComparer.Ordinal)
+                .Skip(10);
+            foreach (var file in old)
+                try { file.Delete(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
     internal static async Task<Recovery.Capture> Snapshot(LocalStore store, WindowsClient client, string core, string region, CancellationToken stop,bool manual=false)
     {
@@ -130,6 +147,12 @@ public static class ApplicationProxies
         }
         foreach (var edit in changes)
         {
+            var parent = Path.GetDirectoryName(edit.Path)!;
+            if (!Files.Exists(parent))
+            {
+                Directory.CreateDirectory(parent);
+                That(Files.Exists(parent) && Directory.Exists(parent), "目标目录无效");
+            }
             That(edit.Old == null ? !Files.Exists(edit.Path) : File.ReadAllBytes(edit.Path).SequenceEqual(edit.Old));
             Files.Atomic(edit.Path, edit.New, edit.Old != null);
         }

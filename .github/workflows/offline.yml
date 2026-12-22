@@ -16,4 +16,36 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Build and run offline preview verification
         shell: pwsh
-        run: pwsh -NoProfile -File build.ps1
+        run: pwsh -NoProfile -File build.ps1 -KeepWork
+      - name: Build and run offline live verification
+        shell: pwsh
+        run: |
+          $keyPath = '.local/tests/ci-live.der'
+          New-Item -ItemType Directory -Path (Split-Path $keyPath -Parent) -Force | Out-Null
+          $ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve]::NamedCurves.nistP256)
+          try {
+            [IO.File]::WriteAllBytes($keyPath, $ec.ExportSubjectPublicKeyInfo())
+          } finally {
+            $ec.Dispose()
+          }
+          try {
+            pwsh -NoProfile -File build.ps1 -NoRestore -Live -ReleasePublicKey $keyPath -KeepWork
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
+          }
+      - name: Clean up ephemeral CI key
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath '.local/tests/ci-live.der' -Force -ErrorAction SilentlyContinue
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-build-logs
+          path: |
+            .local/builds/**/native.log
+            .local/builds/**/core.log
+            .local/builds/**/report.json
+          if-no-files-found: ignore
+          retention-days: 7

@@ -26,7 +26,8 @@ internal sealed class WindowsProbes(Func<Controller> connect, Func<bool> sources
     JsonObject Get(Call call)
     {
         using var timer = Limit(5);
-        return connect().Send(call, timer.Token).GetAwaiter().GetResult()!;
+        try { return connect().Send(call, timer.Token).GetAwaiter().GetResult()!; }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested) { throw new TimeoutException(); }
     }
     public Live Runtime() => new(Get(Call.Config), Get(Call.Proxies), Get(Call.Rules), sourcesCurrent());
 
@@ -79,47 +80,59 @@ internal sealed class WindowsProbes(Func<Controller> connect, Func<bool> sources
         using var timer = Limit(5);
         using var socket = new Socket(AddressFamily.InterNetwork, tcp ? SocketType.Stream : SocketType.Dgram, tcp ? ProtocolType.Tcp : ProtocolType.Udp);
         if (source != null) { ProbePolicy.Check(source); socket.Bind(new IPEndPoint(IPAddress.Parse(source), 0)); }
-        socket.ConnectAsync(target, timer.Token).AsTask().GetAwaiter().GetResult();
-        byte[] answer;
-        if (tcp)
+        try
         {
-            using var stream = new NetworkStream(socket);
-            byte[] size = new byte[2];
-            BinaryPrimitives.WriteUInt16BigEndian(size, checked((ushort)query.Length));
-            stream.WriteAsync(size, timer.Token).AsTask().GetAwaiter().GetResult();
-            stream.WriteAsync(query, timer.Token).AsTask().GetAwaiter().GetResult();
-            stream.ReadExactlyAsync(size, timer.Token).AsTask().GetAwaiter().GetResult();
-            answer = new byte[BinaryPrimitives.ReadUInt16BigEndian(size)];
-            stream.ReadExactlyAsync(answer, timer.Token).AsTask().GetAwaiter().GetResult();
+            socket.ConnectAsync(target, timer.Token).AsTask().GetAwaiter().GetResult();
+            byte[] answer;
+            if (tcp)
+            {
+                using var stream = new NetworkStream(socket);
+                byte[] size = new byte[2];
+                BinaryPrimitives.WriteUInt16BigEndian(size, checked((ushort)query.Length));
+                stream.WriteAsync(size, timer.Token).AsTask().GetAwaiter().GetResult();
+                stream.WriteAsync(query, timer.Token).AsTask().GetAwaiter().GetResult();
+                stream.ReadExactlyAsync(size, timer.Token).AsTask().GetAwaiter().GetResult();
+                answer = new byte[BinaryPrimitives.ReadUInt16BigEndian(size)];
+                stream.ReadExactlyAsync(answer, timer.Token).AsTask().GetAwaiter().GetResult();
+            }
+            else
+            {
+                Need(socket.SendAsync(query, SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult() == query.Length);
+                byte[] packet = new byte[65535];
+                int n = socket.ReceiveAsync(packet, SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult();
+                answer = packet[..n];
+            }
+            return new(answer, token, target.Equals(socket.RemoteEndPoint));
         }
-        else
-        {
-            Need(socket.SendAsync(query, SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult() == query.Length);
-            byte[] packet = new byte[65535];
-            int n = socket.ReceiveAsync(packet, SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult();
-            answer = packet[..n];
-        }
-        return new(answer, token, target.Equals(socket.RemoteEndPoint));
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested) { throw new TimeoutException(); }
     }
     public Datagram Stun(string host, int port)
     {
         ProbePolicy.Check(host);
         Need(port is > 0 and <= 65535);
         using var timer = Limit(5);
-        var ip = Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, timer.Token).GetAwaiter().GetResult().First();
-        ProbePolicy.Check(ip.ToString());
-        var target = new IPEndPoint(ip, port);
-        byte[] token = RandomNumberGenerator.GetBytes(12);
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        socket.ConnectAsync(target, timer.Token).AsTask().GetAwaiter().GetResult();
-        Need(socket.SendAsync(ProbeRequests.Binding(token), SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult() == 20);
-        byte[] response = new byte[65535];
-        int n;
-        try { n = socket.ReceiveAsync(response, SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult(); }
+        try
+        {
+            var ip = Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, timer.Token).GetAwaiter().GetResult().First();
+            ProbePolicy.Check(ip.ToString());
+            var target = new IPEndPoint(ip, port);
+            byte[] token = RandomNumberGenerator.GetBytes(12);
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            socket.ConnectAsync(target, timer.Token).AsTask().GetAwaiter().GetResult();
+            Need(socket.SendAsync(ProbeRequests.Binding(token), SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult() == 20);
+            byte[] response = new byte[65535];
+            int n = socket.ReceiveAsync(response, SocketFlags.None, timer.Token).AsTask().GetAwaiter().GetResult();
+            var routes = ProbeRequests.Routes(Get(Call.Connections));
+            return new(response[..n], token, target, (IPEndPoint)socket.RemoteEndPoint!, ((IPEndPoint)socket.LocalEndPoint!).Port, socket.Connected, routes);
+        }
         catch (OperationCanceledException) when (!stop.IsCancellationRequested) { throw new TimeoutException(); }
-        var routes = ProbeRequests.Routes(Get(Call.Connections));
-        return new(response[..n], token, target, (IPEndPoint)socket.RemoteEndPoint!, ((IPEndPoint)socket.LocalEndPoint!).Port, socket.Connected, routes);
     }
+    internal static string[] NpmPingArgs(string npmScript, string work) =>
+    [
+        npmScript, "ping", "--registry=https://registry.npmjs.org", "--fetch-retries=0", "--fetch-timeout=12000",
+        "--update-notifier=false", "--userconfig=" + Files.Child(work, "npm-user.rc"),
+        "--globalconfig=" + Files.Child(work, "npm-global.rc"), "--cache=" + Files.Child(work, "npm-cache")
+    ];
     public ToolAttempt Tool(bool isGit, IReadOnlyDictionary<string, string> environment, TimeSpan timeout)
     {
         var file = isGit ? git : node;
@@ -132,13 +145,18 @@ internal sealed class WindowsProbes(Func<Controller> connect, Func<bool> sources
         foreach (var key in info.Environment.Keys.ToArray())
             if (key.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase) || key.StartsWith("npm_", StringComparison.OrdinalIgnoreCase) ||
                 key.StartsWith("NODE_", StringComparison.OrdinalIgnoreCase) || key.EndsWith("_PROXY", StringComparison.OrdinalIgnoreCase)) info.Environment.Remove(key);
+        if (!isGit)
+        {
+            info.Environment.Remove("HOME");
+            info.Environment.Remove("NPM_CONFIG_PREFIX");
+        }
         foreach (var key in new[] { "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_ASKPASS" })
             if (environment.TryGetValue(key, out var val)) info.Environment[key] = val;
         info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         info.Environment["GIT_CONFIG_GLOBAL"] = "NUL";
         info.Environment["GIT_CEILING_DIRECTORIES"] = Path.GetDirectoryName(work);
         string[] args = isGit ? ["-c", "credential.helper=", "-c", "core.askPass=", "-c", "http.followRedirects=false", "ls-remote", "https://github.com/git/git", "HEAD"] :
-            [npmScript!, "ping", "--registry=https://registry.npmjs.org", "--fetch-retries=0", "--fetch-timeout=12000", "--update-notifier=false", "--userconfig=NUL", "--cache=" + Files.Child(work, "npm-cache")];
+            NpmPingArgs(npmScript!, work);
         foreach (var arg in args) info.ArgumentList.Add(arg);
         using var child = new Process { StartInfo = info };
         try { if (!child.Start()) return new(ToolState.StartFailed); }

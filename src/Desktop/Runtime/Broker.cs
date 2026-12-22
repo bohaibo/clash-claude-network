@@ -97,11 +97,17 @@ internal static class Broker
             (await Send(new(mode, Identity.Current(), Token: token), ct)).Child;
         async Task<bool> StopParent()
         {
-            if (parent.HasExited) return true;
-            Require(peer.Alive() && admin);
-            parent.Kill(false);
-            await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            return parent.HasExited;
+            Require(admin);
+            if (parent.HasExited || !peer.Alive()) return true;
+            try { parent.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                if (parent.HasExited || !peer.Alive()) return true;
+                throw;
+            }
+            try { await parent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (TimeoutException) { }
+            return parent.HasExited || !peer.Alive();
         }
         return await WindowsHost.Run(msg, Ready, Launch, StopParent);
     }

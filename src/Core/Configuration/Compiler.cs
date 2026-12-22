@@ -10,6 +10,8 @@ namespace NetworkManager.Core.Configuration;
 public static class Compiler
 {
     private const string Identity = "function main(config) { return config; }";
+    private const string PrevStart = "var main=(()=>{\n";
+    private const string PrevEnd = "\nreturn main;})();";
     private static readonly string Template = Asset("secure-main.js");
     private static readonly string[] PassThrough = ["mixed-port","port","socks-port","allow-lan","log-level","external-controller",
         "external-controller-pipe","secret","find-process-mode","profile"];
@@ -26,7 +28,7 @@ public static class Compiler
             return Files.Json(Encoding.UTF8.GetBytes(json));
         }
         catch (Exception e) when (e is not OutOfMemoryException)
-        { throw new InvalidDataException("增强脚本执行失败，候选未发布"); }
+        { Need(false, "增强脚本执行失败，候选未发布"); throw; }
     }
 
     private static string Wrap(string previous, JsonObject data, string node)
@@ -35,6 +37,10 @@ public static class Compiler
         if (previous.Contains(ClientMerge.Marker, StringComparison.Ordinal))
             previous = ClientMerge.Wrapper(previous).Clean.TrimEnd();
         if (string.IsNullOrWhiteSpace(previous)) previous = Identity;
+        else if (previous.Trim() != Identity &&
+                 !(previous.StartsWith(PrevStart, StringComparison.Ordinal) && previous.EndsWith(PrevEnd, StringComparison.Ordinal)) &&
+                 System.Text.RegularExpressions.Regex.IsMatch(previous, @"(?<![\.\w$])(?:const|let)\s+main\b"))
+            previous = PrevStart + previous + PrevEnd;
         return previous + "\n" + ClientMerge.Marker + "\n" + Template +
             "\n;(()=>{ const before=main; const data=" + data.ToJsonString() +
             "; main=function(config){return secureMain(before(config),data," +
@@ -57,11 +63,17 @@ public static class Compiler
         Need(candidate.Str("mode") == "rule" && candidate.Str("find-process-mode") == "strict" &&
             candidate["geodata-mode"]!.GetValue<bool>() && !candidate["ipv6"]!.GetValue<bool>());
         var tun = candidate.Obj("tun");
+        string[] allowedTunKeys = ["enable", "stack", "auto-route", "auto-detect-interface", "strict-route", "dns-hijack", "inet6-address", "mtu"];
+        Need(tun.All(kv => allowedTunKeys.Contains(kv.Key, StringComparer.Ordinal)), "TUN 包含未授权配置项");
         Need(new[] { "enable", "auto-route", "auto-detect-interface", "strict-route" }.All(k => tun[k]!.GetValue<bool>())
             && tun.Str("stack") == "mixed" && tun.Strings("dns-hijack").SequenceEqual(["any:53", "tcp://any:53"]));
+        Need(!candidate.ContainsKey("hosts"), "不允许自定义 hosts 映射");
+        foreach (var forbidden in new[] { "geo-auto-update", "geo-update-interval", "geox-url", "sub-rules" })
+            Need(!candidate.ContainsKey(forbidden), "不允许危险的全局配置项");
         var dns = candidate.Obj("dns");
         Need(dns["enable"]!.GetValue<bool>() && !dns["ipv6"]!.GetValue<bool>() && dns.Str("enhanced-mode") == "fake-ip"
-            && dns.Str("listen") == "127.0.0.1:5334" && dns.Str("fake-ip-range") == "198.18.0.1/16" && !Used(dns["fallback"]));
+            && dns.Str("listen") == "127.0.0.1:5334" && dns.Str("fake-ip-range") == "198.18.0.1/16" && !Used(dns["fallback"])
+            && dns["use-hosts"]?.GetValue<bool>() == false);
         var policy = dns.Obj("nameserver-policy");
         Need(JsonNode.DeepEquals(dns["nameserver"], policy["geosite:geolocation-!cn"]) &&
             dns.Strings("nameserver").All(x => x.Contains("#" + Group + "&", StringComparison.Ordinal)));

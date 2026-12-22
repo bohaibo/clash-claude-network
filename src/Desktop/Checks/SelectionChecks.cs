@@ -30,6 +30,7 @@ internal sealed partial class SelectionForm
             var sample = Samples.Input(1).Sources[0];
             var nodes = sample.Profile["proxies"]!.AsArray();
             while (nodes.Count > names.Length) nodes.RemoveAt(nodes.Count - 1);
+            while (nodes.Count < names.Length) nodes.Add(nodes[0]!.DeepClone());
             for (int i = 0; i < names.Length; i++) nodes[i]!["name"] = names[i];
             sample.Profile["proxy-groups"]![0]!["proxies"] = System.Text.Json.JsonSerializer.SerializeToNode(names);
             return sample with { Id = id, Name = "Source " + id };
@@ -289,6 +290,24 @@ internal sealed partial class SelectionForm
         Check(1033, Visible(f.exit));
         Check(1034, !Visible(f.endpoint));
         Check(1039, f.Children.Contains(f.rows[f.mode]));
+        // Subscription info pseudo-nodes must be filtered from exit and front dropdowns.
+        string[] realNodes = ["SG-01", "JP-01"];
+        string[] infoNodes = ["\U0001F1E6\U0001F1F1 剩余流量：100.00 GB", "\U0001F1E6\U0001F1F1 距离下次重置剩余：15 天", "\U0001F1E6\U0001F1F1 套餐到期：2099-12-31", "\U0001F1E6\U0001F1F1 官网：example.invalid"];
+        var subWithInfo = Sub("info", [..realNodes, ..infoNodes]);
+        f.mode.SelectedIndex = 0;
+        f.Load([subWithInfo]);
+        f.exitSource.SelectedValue = "info";
+        if (!f.exit.Items.Cast<string>().SequenceEqual(realNodes)) throw new InvalidDataException("Info pseudo-nodes leaked into exit picker");
+        f.mode.SelectedIndex = 1;
+        f.Load([subWithInfo]);
+        f.frontSource.SelectedValue = "info";
+        var frontNames = f.frontUnified.Items.Cast<FrontOption>().Where(o => !o.Automatic).Select(o => o.Name).ToArray();
+        if (!frontNames.SequenceEqual(realNodes)) throw new InvalidDataException("Info pseudo-nodes leaked into front picker");
+        var subOnlyInfo = Sub("only-info", infoNodes);
+        f.mode.SelectedIndex = 0;
+        f.Load([subOnlyInfo]);
+        f.exitSource.SelectedValue = "only-info";
+        if (!f.exit.Items.Cast<string>().SequenceEqual(infoNodes)) throw new InvalidDataException("All-info fallback missing");
         await VerifyImport(store, Check);
         store.Save("selection-checks.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ids));
     }

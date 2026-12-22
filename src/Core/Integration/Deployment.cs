@@ -54,7 +54,9 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         var before = new ClientImage(original);
         request = host.WithCache(new Maintenance.BypassService(store.Root).Bind(request));
         var prepared = new Preparation(op, request);
-        await host.Native(NativeStep.Preflight, store.Root, null, ct);
+        var preflightStep = vault.Default() is { } existingId && vault.Verify(existingId).SystemRecorded
+            ? NativeStep.ReapplyCheck : NativeStep.Preflight;
+        await host.Native(preflightStep, store.Root, null, ct);
         var candidate = await prepared.Consume(op, request, host, ct);
         var baseline = vault.Default() == null ? await host.Capture(ct) : null;
         if (baseline != null) That(original.All(p => baseline.Client.TryGetValue(p.Key, out var data) && data.SequenceEqual(p.Value)));

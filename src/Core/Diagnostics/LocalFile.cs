@@ -37,12 +37,12 @@ internal static class LocalFile
         Need(n > 0 && n < name.Capacity && Files.Names.Equals(name.ToString(), @"\\?\" + Path.GetFullPath(path)), "路径已重定向");
         return info;
     }
-    static FileStream Open(string path, bool append = false, bool remove = false)
+    static FileStream Open(string path, bool append = false, bool remove = false, bool shareWrite = false)
     {
-        var handle = CreateFile(path, append ? 0xc0000000u : remove ? 0x80010000u : 0x80000000u, 1, 0, append ? 4u : 3u, 0x00200000, 0);
+        var handle = CreateFile(path, append ? 0xc0000000u : remove ? 0x80010000u : 0x80000000u, shareWrite ? 3u : 1u, 0, append ? 4u : 3u, 0x00200000, 0);
         try
         {
-            if (handle.IsInvalid) throw new IOException("文件不可用");
+            if (handle.IsInvalid) throw new IOException("文件不可用", Marshal.GetHRForLastWin32Error());
             Inspect(handle, path);
             return new FileStream(handle, append ? FileAccess.ReadWrite : FileAccess.Read);
         }
@@ -50,13 +50,14 @@ internal static class LocalFile
     }
     internal static FileStream Append(string path)
     {
-        var stream = Open(path, true);
-        stream.Seek(0, SeekOrigin.End);
+        FileStream? stream = null;
+        AtomicReplacement.Retry(() => stream = Open(path, true));
+        stream!.Seek(0, SeekOrigin.End);
         return stream;
     }
     internal static byte[] Read(string path, int limit, bool tail = false)
     {
-        using var file = Open(path);
+        using var file = Open(path, shareWrite: true);
         Need(tail || file.Length <= limit);
         var bytes = new byte[Math.Min(file.Length, limit)];
         if (tail) file.Seek(-bytes.Length, SeekOrigin.End);

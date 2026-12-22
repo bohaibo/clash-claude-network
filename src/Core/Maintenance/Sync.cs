@@ -55,15 +55,25 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
         journal.Available();
         Need(preview.Active && Digest(current()) == Digest(preview) &&
             Digest(Get(preview.Scope)) == Digest(expected));
-        if (enable == null) Unbind(preview.Scope);
-        else Authorize(preview.Scope, enable.Value);
+        if (enable == null) UnbindCore(preview.Scope);
+        else AuthorizeCore(preview.Scope, enable.Value);
     }
-    public void Authorize(string scope, bool enabled)
+    void AuthorizeCore(string scope, bool enabled)
     {
         var b = Get(scope) ?? throw new InvalidDataException();
         Files.Save(FileFor(scope), b with { Auto = enabled });
     }
-    public void Unbind(string scope) => File.Delete(FileFor(scope));
+    void UnbindCore(string scope) => File.Delete(FileFor(scope));
+    public void Authorize(string scope, bool enabled)
+    {
+        using var lease = new Journal(root).Enter();
+        AuthorizeCore(scope, enabled);
+    }
+    public void Unbind(string scope)
+    {
+        using var lease = new Journal(root).Enter();
+        UnbindCore(scope);
+    }
     static string Render(DeviceSource source, string file, string alias) => file switch
     {
         Android => Mobile.Export(source.Input),

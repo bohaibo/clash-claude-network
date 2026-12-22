@@ -90,6 +90,8 @@ public sealed class LocalStore
             throw new ArgumentException("不支持的资料类型。");
         Check(Root);
         string target = Path.Combine(Root, name);
+        try { Check(target); }
+        catch (FileNotFoundException) { }
         string temp = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -100,7 +102,11 @@ public sealed class LocalStore
             }
             AtomicReplacement.Retry(() => File.Move(temp, target, true));
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     public void Log(EventCode code)

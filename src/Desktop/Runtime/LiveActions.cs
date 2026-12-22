@@ -266,6 +266,9 @@ internal static class LiveActions
         12 => "配置已提交，看护状态待核实。请检查恢复及验收记录。",
         13 => "配置已提交，客户端未确认重启。请检查客户端和验收记录。",
         14 => "直连规则已保存，部分连接清理或 DNS 刷新未确认。",
+        15 => "规则下载失败或超时，请检查网络连接与代理状态后重试。",
+        16 => "完整网络验收未通过，请在「网络与规则」查看各阶段详情。",
+        17 => "快速连通性检查未通过，请检查当前代理节点与网络状态。",
         _ => "操作未完成，请核对任务记录及待恢复事务。"
     };
     static int SelectNumber(string[] options, string title, TextReader input, TextWriter output)
@@ -285,45 +288,72 @@ internal static class LiveActions
     {
         int i = SelectNumber(sources.Select(s => $"{s.Name} · {s.Id}").ToArray(), "订阅", input, output);
         if (i < 0) return null;
-        var names = sources[i].Profile["proxies"]?.AsArray().Select(n => n?["name"]?.GetValue<string>())
-            .OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n)).ToArray() ?? [];
+        var names = Topology.SelectableNodes(sources[i].Profile["proxies"]?.AsArray().Select(n => n?["name"]?.GetValue<string>())
+            .OfType<string>() ?? []);
         int index = SelectNumber(names, "节点", input, output);
         return index < 0 ? null : (sources[i].Id, names[index]);
     }
     public static int Menu()
     {
-        for (int n = 0; n < Labels.Length; n++) Console.WriteLine($"{n + 1}. {Labels[n]}");
-        Console.WriteLine("0. 退出");
-        if (!int.TryParse(Console.ReadLine(), out int i) || i == 0) return 0;
-        if (i < 1 || i > Labels.Length) return 2;
-        string first = "", second = "";
-        if (i is 1 or 2)
+        var store = new LocalStore(AppContext.BaseDirectory);
+        while (true)
         {
-            if (!Available(new Journal(new LocalStore(AppContext.BaseDirectory).Root), i, out var why, out _))
-            { Console.WriteLine(why); return 2; }
-            if (i == 1)
+            Console.WriteLine();
+            for (int n = 0; n < Labels.Length; n++) Console.WriteLine($"{n + 1}. {Labels[n]}");
+            Console.WriteLine("0. 退出");
+            Console.Write("请选择 > ");
+            var raw = Console.ReadLine();
+            if (raw is null) return 0;
+            if (!int.TryParse(raw.Trim(), out int i))
             {
-                var picked = PickNode(WindowsHost.Choices().Sources, Console.In, Console.Out);
-                if (picked == null) { Console.WriteLine("已取消配置。"); return 0; }
-                (first, second) = picked.Value;
+                Console.WriteLine($"输入无效，请输入 0 到 {Labels.Length} 之间的数字。");
+                continue;
             }
-            else
+            if (i == 0) return 0;
+            if (i < 1 || i > Labels.Length)
             {
-                var ids = WindowsHost.Snapshots().Where(s => s.Valid).Select(s => s.Id).ToArray();
-                int index = SelectNumber(ids, "恢复点", Console.In, Console.Out);
-                if (index < 0) { Console.WriteLine("已取消恢复。"); return 0; }
-                first = ids[index];
+                Console.WriteLine($"请输入 0 到 {Labels.Length} 之间的编号。");
+                continue;
+            }
+            try
+            {
+                string first = "", second = "";
+                if (i is 1 or 2)
+                {
+                    if (!Available(new Journal(store.Root), i, out var why, out _))
+                    { Console.WriteLine(why); continue; }
+                    if (i == 1)
+                    {
+                        var picked = PickNode(WindowsHost.Choices().Sources, Console.In, Console.Out);
+                        if (picked == null) { Console.WriteLine("已取消配置。"); continue; }
+                        (first, second) = picked.Value;
+                    }
+                    else
+                    {
+                        var ids = WindowsHost.Snapshots().Where(s => s.Valid).Select(s => s.Id).ToArray();
+                        int index = SelectNumber(ids, "恢复点", Console.In, Console.Out);
+                        if (index < 0) { Console.WriteLine("已取消恢复。"); continue; }
+                        first = ids[index];
+                    }
+                }
+                else
+                {
+                    Console.WriteLine(i == 12 ? "输入时间 HH:mm，下一栏输入间隔天数" : i == 8 ? "首次检查请留空，已有审核摘要可输入编号" : Prompt(i));
+                    if (i is 8 or 9 or 10 or 11 or 12) first = Console.ReadLine() ?? "";
+                    if (i == 12) second = Console.ReadLine() ?? "";
+                }
+                int result = Execute(i, first, second, label => { Console.WriteLine(label + "\n输入 YES 确认"); return Console.ReadLine() == "YES"; }).GetAwaiter().GetResult();
+                Console.WriteLine(i == 14 && result == 0 ? "升级检查已安排，程序退出后执行。" : Result(result));
+                if (i == 14 && result == 0) return 0;
+            }
+            catch (Exception error)
+            {
+                Program.RecordFailure(store, "broker-failure.json", error);
+                Console.WriteLine(error is FormatException or ArgumentException or InvalidDataException
+                    ? $"输入或配置无效：{error.Message}"
+                    : $"操作未完成（{error.GetType().Name}），请检查输入、权限和事务记录。");
             }
         }
-        else
-        {
-            Console.WriteLine(i == 12 ? "输入时间 HH:mm，下一栏输入间隔天数" : i == 8 ? "首次检查请留空，已有审核摘要可输入编号" : Prompt(i));
-            if (i is 8 or 9 or 10 or 11 or 12) first = Console.ReadLine() ?? "";
-            if (i == 12) second = Console.ReadLine() ?? "";
-        }
-        int result = Execute(i, first, second, label => { Console.WriteLine(label + "\n输入 YES 确认"); return Console.ReadLine() == "YES"; }).GetAwaiter().GetResult();
-        Console.WriteLine(i == 14 && result == 0 ? "升级检查已安排，程序退出后执行。" : Result(result));
-        return result;
     }
     public static void Show(Window owner) => Build(owner, new LocalStore(AppContext.BaseDirectory), false).Window.ShowDialog();
     static (Window Window, ComboBox List, Button Run, TextBlock Note, TextBox Target) Build(Window owner, LocalStore store, bool smoke, Func<SourceChoices>? lookup = null)
@@ -404,7 +434,7 @@ internal static class LiveActions
                 form.IsEnabled = run.IsEnabled = false;
                 try
                 {
-                    var choices = await discovery.Start(() => Task.FromResult(lookup != null ? lookup() : WindowsHost.Choices()));
+                    var choices = await discovery.Start(() => Task.Run(() => lookup != null ? lookup() : WindowsHost.Choices()));
                     if (version != selectedVersion) return;
                     form.Load(choices.Sources, choices.Saved);
                     revision = choices.Revision;
@@ -463,13 +493,7 @@ internal static class LiveActions
                 if (i == 14 && code == 0) { panel.IsEnabled = true; window.Close(); owner.Close(); }
             }
             catch (Exception error) {
-                try {
-                    var frames = new System.Diagnostics.StackTrace(error, false).GetFrames()
-                        .Where(f => f.GetMethod()?.DeclaringType?.Namespace?.StartsWith("NetworkManager", StringComparison.Ordinal) == true)
-                        .Select(f => f.GetMethod()!.DeclaringType!.Name + "." + f.GetMethod()!.Name + ":" + f.GetILOffset()).Take(12).ToArray();
-                    store.Save("broker-failure.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
-                        { Time = DateTimeOffset.UtcNow, Error = error.GetType().Name, error.HResult, Frames = frames }));
-                } catch {}
+                Program.RecordFailure(store, "broker-failure.json", error);
                 MessageBox.Show(window, "无法完成操作，请检查输入、权限和事务记录。");
             }
         }, async () => { RefreshRecovery(); if (window.IsVisible) await acceptance.Refresh(true); });
@@ -501,7 +525,9 @@ internal static class LiveActions
         output.GetStringBuilder().Clear();
         check(656, SelectNumber(["earlier", "later"], "恢复点", new StringReader("bad\n3\n\n"), output) < 0 &&
             output.ToString().Split("请输入 1 到 2").Length == 3);
-        check(657, !Result(1).Contains("操作完成"));
+        check(657, !Result(1).Contains("操作完成") && Result(15).Contains("规则下载") &&
+            Result(16).Contains("完整网络验收未通过") && !Result(16).Contains("操作未完成") &&
+            Result(17).Contains("快速连通性检查未通过"));
         check(662, Result(10).Contains("防火墙已回滚") && !Result(11).Contains("已回滚") && Result(12).Contains("待核实"));
         check(659, Result(3) == "已取消。" && !Result(3).Contains("失败"));
         var store = new LocalStore(Path.Combine(parent.Root, "pending-check-" + Guid.NewGuid().ToString("N")));
