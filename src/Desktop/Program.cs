@@ -71,6 +71,12 @@ internal static class Program
         {
             if (args is ["--local-worker", var channel, var peer] && Guid.TryParseExact(channel,"N",out var ticket) && int.TryParse(peer,out int owner))
                 return Broker.Receive(ticket,owner).GetAwaiter().GetResult();
+            if (HostProtocol.Live && HostProtocol.Background(args) == "rules")
+            {
+                if (!Session.Elevated) return 3;
+                return WindowsHost.Run(new(HostMode.Scheduled, Identity.Current()), () => Task.CompletedTask,
+                    (_, _, _) => throw new InvalidOperationException(), () => throw new InvalidOperationException()).GetAwaiter().GetResult();
+            }
             if (Session.Elevated)
             {
                 if (normal) MessageBox.Show("请使用普通用户权限打开程序。", "网络配置中心");
@@ -86,12 +92,7 @@ internal static class Program
                 if (args is ["--installed-health"]) return Upgrade.Healthy()?0:1;
                 if (args is ["--install-worker",var nonce,var process,var started] && int.TryParse(process,out int worker) && long.TryParse(started,out long birth))
                     return Upgrade.Install(nonce,new(worker,birth)).GetAwaiter().GetResult();
-                switch(HostProtocol.Background(args))
-                {
-                    case "rules": return WindowsHost.Run(new(HostMode.Scheduled,Identity.Current()),()=>Task.CompletedTask,
-                        (_,_,_)=>throw new InvalidOperationException(),()=>throw new InvalidOperationException()).GetAwaiter().GetResult();
-                    case "software": Upgrade.Start(new LocalStore(AppContext.BaseDirectory)); return 0;
-                }
+                if (HostProtocol.Background(args) == "software") { Upgrade.Start(new LocalStore(AppContext.BaseDirectory)); return 0; }
             }
             bool smoke = args is ["--window-check"];
             if (!normal && !smoke && args is not ["--self-check"]) return 2;
@@ -103,6 +104,7 @@ internal static class Program
                 return 0;
             }
             data = new LocalStore(AppContext.BaseDirectory);
+            if (!smoke) Upgrade.CleanStale(data.Root);
             if (args is ["--self-check"]) return Inspect(data).GetAwaiter().GetResult().Passed ? 0 : 1;
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             app.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -143,7 +145,7 @@ internal static class Program
                 catch { /* Diagnostic failures must not interfere with recovery. */ }
             }
             data?.Log(EventCode.Failure);
-            if (normal) MessageBox.Show("无法打开预览版。请解压到独立、可写的本地目录后重试。\n" +
+            if (normal) MessageBox.Show((HostProtocol.Live ? "无法打开网络配置中心。" : "无法打开预览版。") + "请解压到独立、可写的本地目录后重试。\n" +
                 "备用入口为 NetworkManager.exe --menu。\n错误类型  " + ex.GetType().Name, "网络配置中心");
             return 1;
         }

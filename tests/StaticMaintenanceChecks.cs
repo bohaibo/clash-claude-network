@@ -381,7 +381,7 @@ internal static class StaticMaintenanceChecks
         {
             var id = Guid.NewGuid();
             var hex = id.ToString("N");
-            bool roleOk = new ActionRequest(Operation.RecoverRules, "RECOVER-RULES", hex).Validate() == WorkerRole.Ordinary;
+            bool roleOk = new ActionRequest(Operation.RecoverRules, "RECOVER-RULES", hex).Validate() == WorkerRole.Administrator;
             bool badConfirm = Throws<InvalidDataException>(() => new ActionRequest(Operation.RecoverRules, "wrong", hex).Validate());
             var dir = Directory.CreateDirectory(Path.Combine(root, "v1-1121")).FullName;
             var j = new Journal(dir);

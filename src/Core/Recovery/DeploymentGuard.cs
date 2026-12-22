@@ -31,7 +31,7 @@ public sealed partial class SnapshotVault
         Save(Child(Point(snapshot.Id), "client-changes.json"), journal);
         VerifyCore(snapshot.Id);
     }
-    internal void Publish(string id, Guid token, JsonObject stamp)
+    internal void Publish(string id, Guid token, JsonObject stamp, byte[]? appliedRules = null)
     {
         using var lease = store.Acquire();
         var state = Read(GuardFile);
@@ -43,9 +43,12 @@ public sealed partial class SnapshotVault
         var previous = Exists(Plan) ? File.ReadAllBytes(Plan) : null;
         var applied = Child(Root, "configuration-applied.json");
         var oldStamp = Exists(applied) ? File.ReadAllBytes(applied) : null;
+        var appliedRulesPath = Child(Root, "applied.json");
+        var oldAppliedRules = appliedRules != null && Exists(appliedRulesPath) ? File.ReadAllBytes(appliedRulesPath) : null;
         Save(Plan, stamp);
         try
         {
+            if (appliedRules != null) Atomic(appliedRulesPath, appliedRules, oldAppliedRules != null);
             Save(applied, new { configuration_id = stamp.String("configuration_id"), configuration_time = stamp.String("configured_at"), network_tested = false });
             state["phase"] = "committed";
             Require(!Expired(state, Environment.TickCount64));
@@ -55,6 +58,10 @@ public sealed partial class SnapshotVault
         {
             if (previous == null) File.Delete(Plan); else Atomic(Plan, previous);
             if (oldStamp == null) File.Delete(applied); else Atomic(applied, oldStamp);
+            if (appliedRules != null)
+            {
+                if (oldAppliedRules == null) File.Delete(appliedRulesPath); else Atomic(appliedRulesPath, oldAppliedRules);
+            }
             throw;
         }
     }

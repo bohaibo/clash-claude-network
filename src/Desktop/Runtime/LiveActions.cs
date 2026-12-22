@@ -33,15 +33,90 @@ internal static class LiveActions
                 return new(9, rule.ToString("N"), "上次规则更新尚未完成", "请先恢复规则事务，再继续其他配置或更新操作。");
             if (journal.Pending("task") is Guid task)
                 return new(10, task.ToString("N"), "定时更新设置尚未恢复", "请先恢复上次中断的定时任务设置，再继续其他操作。");
-            var drill = new NetworkManager.Core.Diagnostics.Lab(new LocalStore(root)).Pending().FirstOrDefault();
+            if (journal.Pending("app") != null)
+                return new(14, "", "上次软件更新尚未完成", "检测到中断的软件更新记录，请点击「立即恢复」退出并自动完成恢复。");
+            string restorePending = Path.Combine(root, "restore-pending.json");
+            if (File.Exists(restorePending))
+            {
+                string snapId = "";
+                try
+                {
+                    var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(restorePending));
+                    string? snapPath = node?["snapshot"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(snapPath)) snapId = Path.GetFileName(snapPath.TrimEnd('\\', '/'));
+                }
+                catch { }
+                return new(snapId.Length > 0 ? 2 : 0, snapId, "上次快照恢复尚未完成",
+                    snapId.Length > 0
+                        ? $"检测到中断的快照恢复事务（{snapId}），请点击「立即恢复」继续完成恢复。"
+                        : "检测到无法解析的快照恢复记录，已暂停修改操作。请检查 .local 目录和日志。");
+            }
+            var drill = FindPendingDrill(root);
             if (drill != Guid.Empty)
                 return new(11, drill.ToString("N"), "上次网络演练待恢复", "检测到未完成恢复的故障演练记录，请先恢复本机网络状态。");
+            bool unresolvedGuard = File.Exists(Path.Combine(root, "guard-active.json")) ||
+                                   File.Exists(Path.Combine(root, "reconfigure-active.json")) ||
+                                   File.Exists(Path.Combine(root, "nested-firewall.json"));
+            if (!unresolvedGuard)
+            {
+                string fw = Path.Combine(root, "pending-firewall.json");
+                if (File.Exists(fw))
+                {
+                    try
+                    {
+                        var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(fw));
+                        string? token = node?["token"]?.GetValue<string>();
+                        unresolvedGuard = string.IsNullOrWhiteSpace(token) || !File.Exists(Path.Combine(root, token + ".commit"));
+                    }
+                    catch { unresolvedGuard = true; }
+                }
+            }
+            if (unresolvedGuard)
+                return new(0, "", "检测到未清理的看护或防火墙保护记录",
+                    "上次配置或重配可能异常中断，已暂停修改操作。请等待约 3 分钟让后台看护自动回滚，或前往「帮助与排错 → 运行日志」查看异常记录。");
             return null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return new(0, "", "恢复记录待核实", "无法确认未完成的事务记录，已暂停修改操作。请检查 .local 目录权限和日志。");
         }
+    }
+    internal static Guid FindPendingDrill(string root)
+    {
+        var records = new NetworkManager.Core.Diagnostics.Records(root);
+        foreach (var id in records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Drills))
+        {
+            string folder = Path.Combine(root, "tun-drills", id.ToString("N"));
+            bool armed = File.Exists(Path.Combine(folder, "armed"));
+            bool ready = File.Exists(Path.Combine(folder, "ready"));
+            bool done = File.Exists(Path.Combine(folder, "done"));
+            if (done) continue;
+            string guardPath = Path.Combine(folder, "guard.json");
+            if (File.Exists(guardPath))
+            {
+                System.Text.Json.Nodes.JsonObject? guard = null;
+                try { guard = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(guardPath))?.AsObject(); }
+                catch { return id; }
+                if (guard != null && guard.ContainsKey("Installation"))
+                {
+                    if (!armed) continue;
+                    return id;
+                }
+                if (!ready) continue;
+                string? kind = guard?["kind"]?.GetValue<string>();
+                if (kind is "node-outage" or "core-exit" && !armed) continue;
+            }
+            else if (!armed && !ready) continue;
+            string recovery = Path.Combine(folder, "recovery.json");
+            bool ok = false;
+            if (File.Exists(recovery))
+            {
+                try { ok = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(recovery))?["success"]?.GetValue<bool>() == true; }
+                catch { ok = false; }
+            }
+            if (!ok) return id;
+        }
+        return Guid.Empty;
     }
     // The worker checks the journal again under the operation lock.
     internal static bool Available(Journal journal, int index, out string message, out string target)
@@ -113,9 +188,16 @@ internal static class LiveActions
                 label += $" · 每 {schedule.Days} 天 {schedule.Time}";
             }
             if (!confirm(label)) return 3;
-            if (i == 14) await Task.Run(() => Upgrade.Start(new LocalStore(AppContext.BaseDirectory)));
-            else await Task.Run(() => WindowsHost.SaveSchedule(i == 13 ? new("manual") : Schedule.FromFields(first, second)));
-            return 0;
+            if (i == 14) { await Task.Run(() => Upgrade.Start(new LocalStore(AppContext.BaseDirectory))); return 0; }
+            var schedReq = new HostMessage(HostMode.Schedule, Identity.Current(),
+                Schedule: i == 13 ? new("manual") : Schedule.FromFields(first, second));
+            try
+            {
+                if (dock == null) return (await Task.Run(() => Broker.Send(schedReq, default))).Code;
+                return await dock.Track(journalRoot: new LocalStore(AppContext.BaseDirectory).Root, true,
+                    ready => Task.Run(async () => (await Broker.Send(schedReq, default, ready)).Code));
+            }
+            catch (Win32Exception e) when (e.NativeErrorCode == 1223) { return 3; }
         }
         var action = RequestFor(i, first);
         if (i == 1 && (choice == null && string.IsNullOrWhiteSpace(second) || string.IsNullOrWhiteSpace(first))) return 2;
@@ -142,7 +224,12 @@ internal static class LiveActions
             var latest = await Task.Run(() => WindowsHost.ReviewApply(revision!));
             if (!ApplyReview.Unchanged(impact, latest) || choice == null || form?.Matches(first, choice) != true)
             {
-                MessageBox.Show(owner, "配置或来源已变更，请重新打开预览并确认。");
+                bool onlyExpired = choice != null && form?.Matches(first, choice) == true &&
+                    impact.ReadAt <= latest.ReadAt && latest.ReadAt - impact.ReadAt > TimeSpan.FromSeconds(30) &&
+                    (latest with { ReadAt = impact.ReadAt }) == impact;
+                MessageBox.Show(owner, onlyExpired
+                    ? "配置预览已超过 30 秒有效期，请重新点击「开始一键配置」确认。"
+                    : "配置或来源已变更，请重新打开预览并确认。");
                 return 3;
             }
         }
@@ -178,6 +265,7 @@ internal static class LiveActions
         11 => "配置未提交，恢复未确认。请先检查恢复记录。",
         12 => "配置已提交，看护状态待核实。请检查恢复及验收记录。",
         13 => "配置已提交，客户端未确认重启。请检查客户端和验收记录。",
+        14 => "直连规则已保存，部分连接清理或 DNS 刷新未确认。",
         _ => "操作未完成，请核对任务记录及待恢复事务。"
     };
     static int SelectNumber(string[] options, string title, TextReader input, TextWriter output)

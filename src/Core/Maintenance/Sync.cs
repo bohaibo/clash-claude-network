@@ -76,7 +76,7 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
             files.All(f => f is Android or Ios));
     }
     public async Task<Binding> Publish(DeviceSource preview, string[] platforms, GistLink? link, bool confirmed,
-        PrivateUpload? upload = null, CancellationToken stop = default)
+        PrivateUpload? upload = null, CancellationToken stop = default, bool? autoSync = null)
     {
         using var lease = new Journal(root).Enter();
         new Journal(root).Available();
@@ -89,10 +89,11 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
             (same ? old!.Alias : Guid.NewGuid().ToString("N")[..12]);
         var files = new JsonObject();
         foreach (var platform in platforms) files[platform] = new JsonObject { ["content"] = Render(preview, platform, alias) };
-        if (upload != null) files[Private] = new JsonObject { ["content"] = upload.Checked() };
+        if (upload != null) files[upload.FileName] = new JsonObject { ["content"] = upload.Checked() };
         Need(revision == Digest(current()));
         var result = await remote.Send(link, files, stop);
-        var binding = new Binding(result.Page, alias, platforms, same && old!.Auto && platforms.All(old.Platforms.Contains),
+        bool enableAuto = autoSync ?? (same && old!.Auto && platforms.All(old.Platforms.Contains));
+        var binding = new Binding(result.Page, alias, platforms, enableAuto,
             platforms.ToDictionary(f => f, f => new Stamp(preview.Version(f), DateTimeOffset.UtcNow, false)));
         Files.Save(FileFor(preview.Scope), binding);
         return binding;

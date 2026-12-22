@@ -16,7 +16,6 @@ using NetworkManager.Core.Diagnostics;
 using NetworkManager.Core.Integration;
 using NetworkManager.Core.Maintenance;
 using NetworkManager.Core.Recovery;
-using AuditLab = NetworkManager.Core.Diagnostics.Lab;
 using Path = System.IO.Path;
 
 namespace NetworkManager;
@@ -28,14 +27,12 @@ internal sealed class LiveWorkspace : Grid
 
     static readonly NavEntry[] Entries =
     [
-        new("一键配置", "跟着 3 步指引，快速为这台电脑完成海外固定节点与防漏流配置", "\uE713"),
-        new("网络验收", "检查当前网络是否防漏流、节点链路是否正常以及浏览器策略记录", "\uE968"),
-        new("临时直连", "让指定的国内网站、局域网地址或软件直接连接，不经过海外节点", "\uE8AB"),
-        new("快照与恢复", "随时保存当前设置，或一键恢复到首次配置前的原始电脑状态", "\uE81C"),
-        new("规则更新", "定期更新国内域名与 IP 直连名单，避免国内常用网站误走海外节点", "\uE895"),
-        new("多设备同步", "把配置导出给 Android、iPhone，或通过加密链接同步到另一台电脑", "\uE772"),
-        new("日志与诊断", "查看本机健康摘要、验收与错误记录，导出脱敏诊断包或清理旧文件", "\uE9D9"),
-        new("帮助与更新", "查看软件更新、新手常见问题，必要时运行高级环境自检", "\uE897")
+        new("一键配置", "选择海外节点或导入配置包，轻松完成电脑网络配置", "\uE713"),
+        new("网络与规则", "检查防漏流效果、浏览器策略，并管理国内直连规则更新", "\uE968"),
+        new("临时直连", "让指定的局域网、国内网站或软件直连，不经过海外节点", "\uE8AB"),
+        new("多设备同步", "手机扫码导入、免密码配置包分享，或一步同步 GitHub Gist", "\uE772"),
+        new("快照与恢复", "随时保存当前设置，或一键恢复到首次配置前的状态", "\uE81C"),
+        new("帮助与排错", "软件更新、常见问题、运行日志与排错工具", "\uE897")
     ];
 
     readonly Window owner;
@@ -47,7 +44,8 @@ internal sealed class LiveWorkspace : Grid
     readonly Func<IReadOnlyList<SnapshotInfo>> readSnapshots;
     readonly Func<LiveActions.PendingAction?> readPending;
     readonly BypassService bypass;
-    readonly AuditLab diagnostics;
+    readonly Records liveLogs;
+    readonly Storage liveStorage;
     readonly Journal journal;
 
     readonly ListBox nav = new();
@@ -60,6 +58,7 @@ internal sealed class LiveWorkspace : Grid
     readonly TextBlock pendingDetail = new();
     readonly Button pendingButton = new() { Content = "立即恢复" };
     readonly Border dockCard = new() { Visibility = Visibility.Collapsed };
+    readonly Button dismissDockBtn = new() { Content = "收起", Padding = new Thickness(10, 3, 10, 3), MinHeight = 26, FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed };
     readonly JobDock dock = new();
     readonly ScrollViewer bodyScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly UIElement[] pages;
@@ -72,33 +71,52 @@ internal sealed class LiveWorkspace : Grid
     readonly WrapPanel heroMeta = new();
     readonly WrapPanel heroActions = new();
     readonly Grid stepperRow = new();
+    readonly TextBlock setupCardTitle = new();
+    readonly TextBlock setupCardSubtitle = new();
+    readonly Button toggleSetupBtn = new() { Content = "展开配置表单", Visibility = Visibility.Collapsed };
+    readonly StackPanel setupBody = new();
     readonly SelectionForm setupForm = new();
     readonly TextBlock setupLoadNote = new();
-    readonly Button applyButton = new() { Content = "核对并开始一键配置", IsEnabled = false };
-    readonly Button reloadSubsButton = new() { Content = "刷新订阅列表" };
+    readonly Button applyButton = new() { Content = "开始一键配置", IsEnabled = false };
+    readonly TextBlock applyHint = new() { FontSize = 13, TextWrapping = TextWrapping.Wrap, LineHeight = 20, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
+    readonly Button reloadSubsButton = new() { Content = "重新检测订阅", Visibility = Visibility.Collapsed };
+    readonly Border whatCard = new();
     readonly Expander moreOps = new() { Header = "更多配置操作（日常无需打开）", Visibility = Visibility.Collapsed };
     readonly SingleFlight<SourceChoices> discovery = new();
     string? sourceRevision;
     bool sourcesLoaded;
+    bool setupExpandedByUser;
+    bool hasPlan;
+    FrameworkElement? rulesSection;
 
     // Audit page state
     readonly AcceptanceView acceptanceView;
     readonly Button fullAuditBtn = new() { Content = "开始完整网络验收" };
     readonly Button quickVerifyBtn = new() { Content = "仅检查连通性" };
-    readonly Button readPolicyBtn = new() { Content = "只读检查浏览器策略与扩展记录" };
+    readonly Button readPolicyBtn = new() { Content = "检查浏览器防泄漏策略" };
     readonly TextBlock policyNote = new();
     readonly StackPanel policyRows = new();
 
     // Bypass page state
     BypassView? savedGroups;
-    readonly ComboBox groupList = new();
+    readonly List<PrivateGroup> draftGroups = [];
+    int editingIndex = -1;
+    bool bypassDirty;
+    bool syncingBypassForm;
+    readonly Border bypassDirtyBanner = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 12) };
+    readonly Button discardDraftBtn = new() { Content = "放弃改动", Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
+    readonly ListBox groupList = new() { MinHeight = 220, MaxHeight = 320 };
     readonly TextBox groupTitle = new();
-    readonly CheckBox groupOn = new() { Content = "在本机启用" };
+    readonly CheckBox groupOn = new() { Content = "启用此分组" };
     readonly TextBox groupIps = new() { AcceptsReturn = true, Height = 96, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
     readonly TextBox groupDomains = new() { AcceptsReturn = true, Height = 96, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
     readonly TextBox groupApps = new() { AcceptsReturn = true, Height = 96, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
     readonly TextBox groupNote = new() { AcceptsReturn = true, MaxHeight = 68, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
-    readonly Button removeGroupBtn = new() { Content = "删除分组", IsEnabled = false };
+    readonly Button saveGroupsBtn = new() { Content = "保存并应用全部变更", Margin = new Thickness(0, 0, 10, 6) };
+    readonly Button removeGroupBtn = new() { Content = "删除分组", IsEnabled = false, Margin = new Thickness(0, 0, 10, 6) };
+    readonly Button retryCleanupBtn = new() { Content = "重试清理连接与刷新 DNS", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 10, 6) };
+    readonly Button goSyncAfterBypassBtn = new() { Content = "去多设备同步", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
+    readonly Button disableAllBypassBtn = new() { Content = "全部关闭", Margin = new Thickness(0, 8, 0, 0), IsEnabled = false };
     readonly TextBlock groupNotice = new();
     readonly Border bypassCard = new();
 
@@ -108,12 +126,16 @@ internal sealed class LiveWorkspace : Grid
     readonly Button saveSnapBtn = new() { Content = "立即保存当前快照" };
     readonly Button restoreSnapBtn = new() { Content = "恢复选中的快照", IsEnabled = false };
     readonly TextBlock snapshotNote = new();
+    readonly Expander manualRecoverExpander = new() { Header = "异常恢复：继续上次未完成的操作", IsExpanded = false, Visibility = Visibility.Collapsed };
     readonly TextBlock manualRecoverNote = new();
-    readonly Button manualRecoverBtn = new() { Content = "恢复待处理事务", Visibility = Visibility.Collapsed };
+    readonly Button manualRecoverBtn = new() { Content = "继续处理未完成操作", Visibility = Visibility.Collapsed };
 
     // Rules update page state
     readonly UpdatePanel manualUpdatePanel = new();
     readonly UpdatePanel scheduleUpdatePanel = new();
+    readonly Border schedBadge = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(10, 4, 10, 4), VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock schedBadgeText = new() { FontSize = 12, FontWeight = FontWeights.SemiBold };
+    bool scheduleActive;
     readonly Button updateNowBtn = new() { Content = "立即更新分流规则" };
     readonly Button saveScheduleBtn = new() { Content = "保存定时设置" };
     readonly Button disableScheduleBtn = new() { Content = "停用定时更新" };
@@ -123,8 +145,8 @@ internal sealed class LiveWorkspace : Grid
     readonly ComboBox logMode = new();
     readonly ComboBox recordList = new() { Visibility = Visibility.Collapsed };
     readonly WrapPanel cleanRow = new() { Visibility = Visibility.Collapsed };
-    readonly ComboBox cleanType = new() { Width = 120 };
-    readonly ComboBox cleanAge = new() { Width = 92 };
+    readonly ComboBox cleanType = new() { Width = 136 };
+    readonly ComboBox cleanAge = new() { Width = 104 };
     readonly Button cleanScanBtn = new() { Content = "预览可清理文件" };
     readonly Button cleanConfirmBtn = new() { Content = "永久删除所选文件", IsEnabled = false };
     readonly Expander routineExpander = new() { Header = "常规任务日志", Visibility = Visibility.Collapsed };
@@ -134,14 +156,39 @@ internal sealed class LiveWorkspace : Grid
     readonly Button openLogDirBtn = new() { Content = "打开目录" };
     Guid[] logRecords = [];
     FolderKind? openLogKind, currentRecordKind;
+    string? openLogPathOverride;
     Guid pendingCleanup;
     int logGen;
+
+    // Devices / Sync page state
+    readonly TextBlock syncNotice = new();
+    readonly Button qrShareBtn = new() { Content = "局域网扫码导入", IsEnabled = false };
+    readonly Button exportAndroidBtn = new() { Content = "导出 Android (YAML)", IsEnabled = false };
+    readonly Button exportIosBtn = new() { Content = "导出 iPhone (CONF)", IsEnabled = false };
+    readonly Button exportBundleBtn = new() { Content = "导出完整配置包 (.nmcfg)", IsEnabled = false };
+    readonly TextBlock bundleNotice = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+    readonly TextBox gistUrlBox = new();
+    readonly Button findGistBtn = new() { Content = "查找已有 Gist", IsEnabled = false };
+    readonly ComboBox foundGists = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 6, 0, 0) };
+    readonly CheckBox syncPlainDirect = new() { Content = "同时同步「临时直连」分组（明文免密码）", IsChecked = true };
+    readonly CheckBox syncAutoRules = new() { Content = "规则更新后自动同步手机订阅", IsChecked = true };
+    readonly Button syncPublishBtn = new() { Content = "一键创建并同步", IsEnabled = false };
+    readonly TextBlock gistNotice = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) };
+    readonly WrapPanel syncLinksRow = new() { Margin = new Thickness(0, 10, 0, 0) };
+    readonly TextBlock authHint = new();
+    readonly PasswordBox tokenBox = new();
+    readonly Button saveTokenBtn = new() { Content = "保存 Token" };
+    readonly Button clearTokenBtn = new() { Content = "清除 Token" };
+    Sync? syncClient;
+    DeviceSource? syncSource;
+    NetworkManager.Core.Maintenance.Binding? syncBinding;
+    bool syncLoaded;
 
     // Help & updates page state
     readonly TextBlock releaseStatus = new();
     readonly Button checkReleaseBtn = new() { Content = "检查软件更新" };
-    readonly Button installReleaseBtn = new() { Content = "退出并安装签名更新", Visibility = Visibility.Collapsed };
-    readonly Button exportZipBtn = new() { Content = "导出纯净便携 ZIP 包" };
+    readonly Button installReleaseBtn = new() { Content = "下载并安装更新", Visibility = Visibility.Collapsed };
+    readonly Button exportZipBtn = new() { Content = "导出纯净安装包 (ZIP)" };
     readonly TextBlock packageNote = new();
     readonly Button selfCheckBtn = new() { Content = "运行环境自检" };
     readonly TextBlock selfCheckText = new();
@@ -152,7 +199,6 @@ internal sealed class LiveWorkspace : Grid
     bool busy;
     bool groupsLoaded;
     bool snapshotsLoaded;
-    bool rulesLoaded;
     bool logsLoaded;
 
     public bool IsBusy => busy || (!fixture && setupForm.Importing);
@@ -181,12 +227,20 @@ internal sealed class LiveWorkspace : Grid
         this.readSnapshots = readSnapshots ?? WindowsHost.Snapshots;
         this.readPending = readPending ?? (() => LiveActions.InspectPending(data.Root));
         bypass = new BypassService(data.Root);
-        diagnostics = new AuditLab(data);
+        liveLogs = new Records(data.Root);
+        liveStorage = new Storage(data.Root, ProtectedRecordIds);
         journal = new Journal(data.Root);
-        acceptanceView = new AcceptanceView(this.readAcceptance);
+        acceptanceView = new AcceptanceView(this.readAcceptance) { ShowRefreshButton = false };
 
         ApplyStyle(topRefresh, "SecondaryButton");
         ApplyStyle(reloadSubsButton, "SecondaryButton");
+        ApplyStyle(toggleSetupBtn, "SecondaryButton");
+        ApplyStyle(dismissDockBtn, "GhostButton");
+        ApplyStyle(exportAndroidBtn, "SecondaryButton");
+        ApplyStyle(exportIosBtn, "SecondaryButton");
+        ApplyStyle(findGistBtn, "SecondaryButton");
+        ApplyStyle(saveTokenBtn, "SecondaryButton");
+        ApplyStyle(clearTokenBtn, "DangerOutlineButton");
         ApplyStyle(quickVerifyBtn, "SecondaryButton");
         ApplyStyle(readPolicyBtn, "SecondaryButton");
         ApplyStyle(saveSnapBtn, "SecondaryButton");
@@ -195,6 +249,10 @@ internal sealed class LiveWorkspace : Grid
         ApplyStyle(cleanScanBtn, "SecondaryButton");
         ApplyStyle(cleanConfirmBtn, "DangerButton");
         ApplyStyle(removeGroupBtn, "DangerOutlineButton");
+        ApplyStyle(disableAllBypassBtn, "SecondaryButton");
+        ApplyStyle(discardDraftBtn, "SecondaryButton");
+        ApplyStyle(retryCleanupBtn, "SecondaryButton");
+        ApplyStyle(goSyncAfterBypassBtn, "GhostButton");
         ApplyStyle(pendingButton, "DangerButton");
         ApplyStyle(exportZipBtn, "SecondaryButton");
         ApplyStyle(selfCheckBtn, "SecondaryButton");
@@ -212,20 +270,23 @@ internal sealed class LiveWorkspace : Grid
         pages =
         [
             BuildSetupPage(),
-            BuildAuditPage(),
+            BuildNetworkAndRulesPage(),
             BuildBypassPage(),
-            BuildSnapshotsPage(),
-            BuildRulesPage(),
             BuildDevicesPage(),
-            BuildLogsPage(),
-            BuildHelpPage()
+            BuildSnapshotsPage(),
+            BuildHelpAndLogsPage()
         ];
 
         var main = BuildMainShell();
         SetColumn(main, 1);
         Children.Add(main);
 
-        if (!fixture) setupForm.EnableImport(data);
+        setupForm.SimplifiedUi = true;
+        if (!fixture)
+        {
+            setupForm.AutoReadPlainDirect = true;
+            setupForm.EnableImport(data);
+        }
         setupForm.Changed += UpdateApplyEnabled;
 
         nav.ItemsSource = Entries;
@@ -233,7 +294,7 @@ internal sealed class LiveWorkspace : Grid
         nav.SelectedIndex = 0;
 
         topRefresh.Click += async (_, _) => await RefreshCurrentPage();
-        updatePill.Click += (_, _) => nav.SelectedIndex = 7;
+        updatePill.Click += (_, _) => nav.SelectedIndex = 5;
         pendingButton.Click += async (_, _) => await RecoverPendingAsync();
 
         if (!fixture)
@@ -280,12 +341,24 @@ internal sealed class LiveWorkspace : Grid
         Margin = margin ?? new Thickness(0)
     };
 
-    static Border Pill(string text, string bgHex, string fgHex)
+    static void ApplyBadgeStyle(Border badge, TextBlock text, string label, string bgKey, string bgFallback, string borderKey, string borderFallback, string fgKey, string fgFallback)
+    {
+        badge.CornerRadius = new CornerRadius(6);
+        badge.BorderThickness = new Thickness(1);
+        badge.Background = BrushOf(bgKey, bgFallback);
+        badge.BorderBrush = BrushOf(borderKey, borderFallback);
+        text.Foreground = BrushOf(fgKey, fgFallback);
+        text.Text = label;
+    }
+
+    static Border Pill(string text, string bgHex, string fgHex, string borderHex = "#E4EAF2")
     {
         return new Border
         {
             Background = (Brush)new BrushConverter().ConvertFromString(bgHex)!,
-            CornerRadius = new CornerRadius(99),
+            BorderBrush = (Brush)new BrushConverter().ConvertFromString(borderHex)!,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
             Padding = new Thickness(10, 4, 10, 4),
             Margin = new Thickness(0, 0, 8, 6),
             Child = new TextBlock
@@ -343,7 +416,7 @@ internal sealed class LiveWorkspace : Grid
         };
         var titles = new StackPanel { Margin = new Thickness(11, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "网络配置中心", FontSize = 15.5, FontWeight = FontWeights.Bold, Foreground = BrushOf("TextPrimary", "#0F172A") });
-        titles.Children.Add(new TextBlock { Text = "Windows 11 本机版", FontSize = 11.5, Foreground = BrushOf("TextMuted", "#64748B"), Margin = new Thickness(0, 1, 0, 0) });
+        titles.Children.Add(new TextBlock { Text = "Windows 11 正式版", FontSize = 11.5, Foreground = BrushOf("TextMuted", "#64748B"), Margin = new Thickness(0, 1, 0, 0) });
         brand.Children.Add(logo);
         brand.Children.Add(titles);
         DockPanel.SetDock(brand, Dock.Top);
@@ -353,7 +426,7 @@ internal sealed class LiveWorkspace : Grid
         var footer = new StackPanel { Margin = new Thickness(18, 12, 18, 18) };
         var statusLine = new StackPanel { Orientation = Orientation.Horizontal };
         statusLine.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = BrushOf("Accent", "#0D7A6F"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) });
-        statusLine.Children.Add(new TextBlock { Text = "本机版已就绪", FontSize = 12.5, Foreground = BrushOf("AccentText", "#0F5E56"), FontWeight = FontWeights.Medium });
+        statusLine.Children.Add(new TextBlock { Text = "已就绪", FontSize = 12.5, Foreground = BrushOf("AccentText", "#0F5E56"), FontWeight = FontWeights.Medium });
         footer.Children.Add(statusLine);
         footer.Children.Add(new TextBlock { Text = "版本 v" + Program.Version, FontSize = 12, Foreground = BrushOf("TextMuted", "#64748B"), Margin = new Thickness(0, 5, 0, 0) });
         updatePill.Margin = new Thickness(0, 10, 0, 0);
@@ -496,11 +569,16 @@ internal sealed class LiveWorkspace : Grid
         shell.Children.Add(bodyScroll);
 
         // Job Dock Drawer
+        var dockWrapper = new StackPanel();
+        dismissDockBtn.Margin = new Thickness(0, 0, 0, 4);
+        dismissDockBtn.Click += (_, _) => dockCard.Visibility = Visibility.Collapsed;
+        dockWrapper.Children.Add(dismissDockBtn);
         dock.Margin = new Thickness(0);
-        dockCard.Child = dock;
+        dockWrapper.Children.Add(dock);
+        dockCard.Child = dockWrapper;
         ApplyStyle(dockCard, "Card");
         dockCard.Margin = new Thickness(28, 0, 28, 16);
-        dockCard.Padding = new Thickness(18, 14, 18, 14);
+        dockCard.Padding = new Thickness(18, 12, 18, 14);
         SetRow(dockCard, 3);
         shell.Children.Add(dockCard);
 
@@ -514,8 +592,9 @@ internal sealed class LiveWorkspace : Grid
         // Hero Status Card
         var heroStack = new StackPanel();
         var topRow = new DockPanel();
-        heroBadge.CornerRadius = new CornerRadius(99);
-        heroBadge.Padding = new Thickness(11, 4, 11, 4);
+        heroBadge.CornerRadius = new CornerRadius(6);
+        heroBadge.BorderThickness = new Thickness(1);
+        heroBadge.Padding = new Thickness(10, 4, 10, 4);
         heroBadge.Margin = new Thickness(0, 0, 10, 0);
         heroBadge.VerticalAlignment = VerticalAlignment.Center;
         heroBadgeText.FontSize = 12;
@@ -581,35 +660,58 @@ internal sealed class LiveWorkspace : Grid
 
         // Node Selection & Apply Card
         var formPanel = new StackPanel();
-        var formHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var formHeader = new DockPanel();
+        DockPanel.SetDock(toggleSetupBtn, Dock.Right);
+        toggleSetupBtn.Padding = new Thickness(12, 6, 12, 6);
+        toggleSetupBtn.VerticalAlignment = VerticalAlignment.Center;
+        toggleSetupBtn.Click += (_, _) =>
+        {
+            setupExpandedByUser = !setupExpandedByUser;
+            ApplySetupCardState(hasPlan);
+        };
+        formHeader.Children.Add(toggleSetupBtn);
         DockPanel.SetDock(reloadSubsButton, Dock.Right);
         reloadSubsButton.Padding = new Thickness(12, 6, 12, 6);
+        reloadSubsButton.Margin = new Thickness(0, 0, 8, 0);
+        reloadSubsButton.VerticalAlignment = VerticalAlignment.Center;
         reloadSubsButton.Click += async (_, _) => await LoadSourcesAsync(true);
         formHeader.Children.Add(reloadSubsButton);
         var fTitles = new StackPanel();
-        fTitles.Children.Add(TitleText("选择你的海外节点"));
-        fTitles.Children.Add(MutedText("新手保持默认「单节点」即可；支持双节点链式、静态 IP 出口与加密链接导入。", new Thickness(0, 3, 12, 0)));
+        setupCardTitle.Text = "选择你的海外节点";
+        setupCardTitle.FontSize = 15.5;
+        setupCardTitle.FontWeight = FontWeights.SemiBold;
+        setupCardTitle.Foreground = BrushOf("TextPrimary", "#0F172A");
+        setupCardSubtitle.Text = "新手保持默认「选订阅节点」即可；如需导入配置包或设置链式 / 静态 IP，切换上方模式标签。";
+        setupCardSubtitle.FontSize = 13;
+        setupCardSubtitle.Foreground = BrushOf("TextMuted", "#64748B");
+        setupCardSubtitle.TextWrapping = TextWrapping.Wrap;
+        setupCardSubtitle.LineHeight = 20;
+        setupCardSubtitle.Margin = new Thickness(0, 3, 12, 0);
+        fTitles.Children.Add(setupCardTitle);
+        fTitles.Children.Add(setupCardSubtitle);
         formHeader.Children.Add(fTitles);
         formPanel.Children.Add(formHeader);
 
+        setupBody.Margin = new Thickness(0, 12, 0, 0);
         setupLoadNote.FontSize = 13;
         setupLoadNote.Foreground = BrushOf("AccentText", "#0F5E56");
         setupLoadNote.TextWrapping = TextWrapping.Wrap;
         setupLoadNote.Margin = new Thickness(0, 0, 0, 8);
-        formPanel.Children.Add(setupLoadNote);
+        setupBody.Children.Add(setupLoadNote);
 
-        formPanel.Children.Add(setupForm);
+        setupBody.Children.Add(setupForm);
 
         var ctaRow = new DockPanel { Margin = new Thickness(0, 18, 0, 0) };
         applyButton.Padding = new Thickness(22, 10, 22, 10);
         applyButton.FontSize = 14;
+        applyButton.VerticalAlignment = VerticalAlignment.Center;
         applyButton.Click += async (_, _) => await ApplyNowAsync();
         DockPanel.SetDock(applyButton, Dock.Left);
         ctaRow.Children.Add(applyButton);
-        var ctaHint = MutedText("点击后先预览变更清单，再弹出 Windows 管理员授权。配置完成后会自动进行约 1–2 分钟网络验收（会短暂断网）。", new Thickness(14, 0, 0, 0));
-        ctaHint.VerticalAlignment = VerticalAlignment.Center;
-        ctaRow.Children.Add(ctaHint);
-        formPanel.Children.Add(ctaRow);
+        applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+        ctaRow.Children.Add(applyHint);
+        setupBody.Children.Add(ctaRow);
+        formPanel.Children.Add(setupBody);
         stack.Children.Add(Card(formPanel));
 
         // 6-item What This Does Grid
@@ -624,30 +726,35 @@ internal sealed class LiveWorkspace : Grid
             ("关闭系统 IPv6", "禁用系统与网卡 IPv6 绑定，减少双栈绕行漏出真实地址的风险。"),
             ("自动匹配地区与时区", "关闭自动定位与校时，按你选择的出口地区调整时区与区域格式。"),
             ("清理旧代理冲突", "移除残留系统代理及 Git / npm / Docker 旧代理，统一由 TUN 接管。"),
-            ("浏览器 WebRTC 防护", "为 Chrome、Edge、Firefox 写入可逆的受管 WebRTC 防护策略。")
+            ("浏览器 WebRTC 防护", "为 Chrome、Edge、Firefox 开启可撤销的 WebRTC 防泄漏策略。")
         ];
-        foreach (var item in effects)
+        for (int idx = 0; idx < effects.Length; idx++)
         {
+            var item = effects[idx];
             var mini = new StackPanel();
             mini.Children.Add(new TextBlock { Text = item.Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#0F172A") });
             mini.Children.Add(MutedText(item.Desc, new Thickness(0, 4, 0, 0)));
             var border = Card(mini, "SubtleCard", 0);
-            border.Margin = new Thickness(0, 0, 10, 10);
+            int col = idx % 3;
+            border.Margin = new Thickness(col == 0 ? 0 : 5, 0, col == 2 ? 0 : 5, 10);
             grid.Children.Add(border);
         }
         whatPanel.Children.Add(grid);
-        stack.Children.Add(Card(whatPanel));
+        whatCard.Child = whatPanel;
+        whatCard.Margin = new Thickness(0, 0, 0, 16);
+        ApplyStyle(whatCard, "Card");
+        stack.Children.Add(whatCard);
 
         // Advanced Ops (shown when configured)
         var moreStack = new StackPanel();
-        moreStack.Children.Add(MutedText("通常不需要用到这些按钮，仅在你修复当前配置或需要按首次基线重配时使用。", new Thickness(0, 0, 0, 10)));
+        moreStack.Children.Add(MutedText("仅在配置异常需要补全，或想先还原再重新配置时使用，日常无需打开。", new Thickness(0, 0, 0, 10)));
         var moreButtons = new WrapPanel();
-        var supp = new Button { Content = "补充配置（修复规则与设置）", Margin = new Thickness(0, 0, 10, 6) };
-        var reconfig = new Button { Content = "恢复最早状态并重新配置", Margin = new Thickness(0, 0, 0, 6) };
+        var supp = new Button { Content = "修复当前配置", Margin = new Thickness(0, 0, 10, 6) };
+        var reconfig = new Button { Content = "重置并重新配置", Margin = new Thickness(0, 0, 0, 6) };
         ApplyStyle(supp, "SecondaryButton");
         ApplyStyle(reconfig, "SecondaryButton");
-        supp.Click += async (_, _) => await RunSimpleActionAsync(4, "按当前配置记录补充规则与系统设置？");
-        reconfig.Click += async (_, _) => await RunSimpleActionAsync(5, "先恢复首次原始状态，再按当前记录重新配置？此操作需要管理员权限。");
+        supp.Click += async (_, _) => await RunSimpleActionAsync(4, "按当前配置重新补全分流规则与系统设置？");
+        reconfig.Click += async (_, _) => await RunSimpleActionAsync(5, "先还原到首次配置前状态，再按当前配置重新应用？此操作需要管理员权限。");
         moreButtons.Children.Add(supp);
         moreButtons.Children.Add(reconfig);
         moreStack.Children.Add(moreButtons);
@@ -655,6 +762,15 @@ internal sealed class LiveWorkspace : Grid
         moreOps.Margin = new Thickness(0, 0, 0, 8);
         stack.Children.Add(moreOps);
 
+        return stack;
+    }
+
+    UIElement BuildNetworkAndRulesPage()
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(BuildAuditPage());
+        rulesSection = BuildRulesPage() as FrameworkElement;
+        if (rulesSection != null) stack.Children.Add(rulesSection);
         return stack;
     }
 
@@ -691,7 +807,7 @@ internal sealed class LiveWorkspace : Grid
 
         var browserPanel = new StackPanel();
         browserPanel.Children.Add(TitleText("浏览器 WebRTC 防护记录"));
-        policyNote.Text = "仅只读检查 Chrome、Edge、Firefox 的受管策略和默认用户目录扩展记录；真实浏览器运行效果未验证。";
+        policyNote.Text = "只读检查 Chrome、Edge、Firefox 的防泄漏策略与扩展安装记录（不代表实际浏览器运行效果）。";
         policyNote.FontSize = 13;
         policyNote.Foreground = BrushOf("TextMuted", "#64748B");
         policyNote.TextWrapping = TextWrapping.Wrap;
@@ -710,75 +826,140 @@ internal sealed class LiveWorkspace : Grid
     {
         var stack = new StackPanel();
         var panel = new StackPanel();
-        panel.Children.Add(TitleText("直连分组管理"));
-        panel.Children.Add(MutedText("每行填写一条规则。保存后将更新本机托管规则，受影响连接可能会短暂重连。", new Thickness(0, 3, 0, 12)));
+        panel.Children.Add(TitleText("临时直连分组"));
+        panel.Children.Add(MutedText("左侧选择或新建分组，右侧填写需要直连的内容（每行一条）。改动先留在草稿中，最后点「保存并应用全部变更」一次性生效。格式：IPv4 如 192.168.1.0/24；域名如 baidu.com 或 +.example.com；进程如 WeChat.exe。", new Thickness(0, 3, 0, 12)));
 
-        var toolbar = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var refreshBtn = new Button { Content = "刷新", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6) };
-        var newBtn = new Button { Content = "新建分组", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6) };
-        var disableBtn = new Button { Content = "全部关闭", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6) };
-        ApplyStyle(refreshBtn, "SecondaryButton");
-        ApplyStyle(newBtn, "SecondaryButton");
-        ApplyStyle(disableBtn, "SecondaryButton");
-        DockPanel.SetDock(disableBtn, Dock.Right);
-        DockPanel.SetDock(refreshBtn, Dock.Right);
-        DockPanel.SetDock(newBtn, Dock.Right);
-        toolbar.Children.Add(disableBtn);
-        toolbar.Children.Add(refreshBtn);
-        toolbar.Children.Add(newBtn);
+        var dirtyRow = new DockPanel();
+        discardDraftBtn.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(discardDraftBtn, Dock.Right);
+        dirtyRow.Children.Add(discardDraftBtn);
+        dirtyRow.Children.Add(new TextBlock
+        {
+            Text = "有未保存的分组改动，完成后点击下方「保存并应用全部变更」一次性生效。",
+            FontSize = 13,
+            FontWeight = FontWeights.Medium,
+            Foreground = BrushOf("WarningText", "#92400E"),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        });
+        bypassDirtyBanner.Child = dirtyRow;
+        ApplyStyle(bypassDirtyBanner, "WarningCard");
+        panel.Children.Add(bypassDirtyBanner);
+
+        var split = new Grid();
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Left: visible group list + quick actions
+        var left = new StackPanel();
+        var newBtn = new Button { Content = "+ 新建分组", Margin = new Thickness(0, 0, 0, 8) };
+        newBtn.Padding = new Thickness(12, 7, 12, 7);
         AutomationProperties.SetName(groupList, "已保存的直连分组");
-        toolbar.Children.Add(groupList);
-        panel.Children.Add(toolbar);
+        disableAllBypassBtn.Padding = new Thickness(12, 6, 12, 6);
+        left.Children.Add(newBtn);
+        left.Children.Add(groupList);
+        left.Children.Add(disableAllBypassBtn);
+        SetColumn(left, 0);
+        split.Children.Add(left);
 
-        var nameRow = new DockPanel { Margin = new Thickness(0, 2, 0, 12) };
+        // Right: editor + quick templates
+        var right = new StackPanel();
+        var nameRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(groupOn, Dock.Right);
-        groupOn.Margin = new Thickness(16, 0, 0, 0);
+        groupOn.Margin = new Thickness(14, 0, 0, 0);
         groupOn.VerticalAlignment = VerticalAlignment.Center;
         nameRow.Children.Add(groupOn);
-        var nameLbl = new TextBlock { Text = "分组名称", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), Foreground = BrushOf("TextSecondary", "#475569") };
-        nameRow.Children.Add(nameLbl);
+        groupTitle.Tag = "分组名称，如：公司内网 / 微信直连";
         AutomationProperties.SetName(groupTitle, "分组名称");
         nameRow.Children.Add(groupTitle);
-        panel.Children.Add(nameRow);
+        right.Children.Add(nameRow);
 
-        var cols = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
-        UIElement Box(string title, TextBox input, Thickness margin)
+        var tplRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        tplRow.Children.Add(new TextBlock { Text = "常用快捷添加：", FontSize = 12.5, Foreground = BrushOf("TextMuted", "#64748B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 4) });
+        void AddTemplate(string label, Action fill)
+        {
+            var b = new Button { Content = label, Margin = new Thickness(0, 0, 6, 4), Padding = new Thickness(10, 4, 10, 4), MinHeight = 28, FontSize = 12.5 };
+            ApplyStyle(b, "SecondaryButton");
+            b.Click += (_, _) => fill();
+            tplRow.Children.Add(b);
+        }
+        static void AppendLine(TextBox box, string line)
+        {
+            var lines = box.Text.Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+            if (!lines.Contains(line, StringComparer.OrdinalIgnoreCase)) lines.Add(line);
+            box.Text = string.Join(Environment.NewLine, lines);
+        }
+        AddTemplate("+ 局域网", () =>
+        {
+            if (string.IsNullOrWhiteSpace(groupTitle.Text)) groupTitle.Text = "局域网直连";
+            AppendLine(groupIps, "192.168.0.0/16");
+            groupOn.IsChecked = true;
+        });
+        AddTemplate("+ 微信", () =>
+        {
+            if (string.IsNullOrWhiteSpace(groupTitle.Text)) groupTitle.Text = "微信直连";
+            AppendLine(groupApps, "WeChat.exe");
+            AppendLine(groupApps, "Weixin.exe");
+            groupOn.IsChecked = true;
+        });
+        AddTemplate("+ QQ", () =>
+        {
+            if (string.IsNullOrWhiteSpace(groupTitle.Text)) groupTitle.Text = "QQ 直连";
+            AppendLine(groupApps, "QQ.exe");
+            groupOn.IsChecked = true;
+        });
+        right.Children.Add(tplRow);
+
+        var cols = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 10) };
+        UIElement Box(string title, string placeholder, TextBox input, Thickness margin)
         {
             var s = new StackPanel { Margin = margin };
             s.Children.Add(new TextBlock { Text = title, FontSize = 12.5, Foreground = BrushOf("TextSecondary", "#475569"), Margin = new Thickness(0, 0, 0, 5) });
+            input.Tag = placeholder;
             AutomationProperties.SetName(input, title);
             s.Children.Add(input);
             return s;
         }
-        cols.Children.Add(Box("IPv4 或网段（如 192.168.1.0/24）", groupIps, new Thickness(0, 0, 8, 0)));
-        cols.Children.Add(Box("域名或 +.后缀（如 +.example.com）", groupDomains, new Thickness(4, 0, 4, 0)));
-        cols.Children.Add(Box("进程文件名（如 WeChat.exe）", groupApps, new Thickness(8, 0, 0, 0)));
-        panel.Children.Add(cols);
+        cols.Children.Add(Box("IPv4 或网段", "如 192.168.1.0/24", groupIps, new Thickness(0, 0, 6, 0)));
+        cols.Children.Add(Box("网站域名", "如 +.example.com", groupDomains, new Thickness(3, 0, 3, 0)));
+        cols.Children.Add(Box("软件进程名", "如 WeChat.exe", groupApps, new Thickness(6, 0, 0, 0)));
+        right.Children.Add(cols);
 
-        var noteRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
-        noteRow.Children.Add(new TextBlock { Text = "备注说明", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), Foreground = BrushOf("TextSecondary", "#475569") });
+        groupNote.Tag = "备注说明（可选）";
+        groupNote.Margin = new Thickness(0, 0, 0, 12);
         AutomationProperties.SetName(groupNote, "分组备注");
-        noteRow.Children.Add(groupNote);
-        panel.Children.Add(noteRow);
+        right.Children.Add(groupNote);
 
         var actions = new WrapPanel();
-        var saveBtn = new Button { Content = "保存分组", Margin = new Thickness(0, 0, 10, 0) };
-        actions.Children.Add(saveBtn);
+        actions.Children.Add(saveGroupsBtn);
         actions.Children.Add(removeGroupBtn);
-        panel.Children.Add(actions);
+        actions.Children.Add(retryCleanupBtn);
+        actions.Children.Add(goSyncAfterBypassBtn);
+        right.Children.Add(actions);
 
         groupNotice.FontSize = 13;
         groupNotice.TextWrapping = TextWrapping.Wrap;
         groupNotice.Foreground = BrushOf("TextMuted", "#64748B");
         groupNotice.Margin = new Thickness(0, 10, 0, 0);
-        panel.Children.Add(groupNotice);
+        right.Children.Add(groupNotice);
 
-        groupList.SelectionChanged += (_, _) => ShowSelectedGroup();
-        refreshBtn.Click += (_, _) => LoadGroups();
-        newBtn.Click += (_, _) => { groupList.SelectedIndex = -1; ShowSelectedGroup(); groupTitle.Focus(); };
-        saveBtn.Click += async (_, _) => await CommitGroupsAsync("save");
-        disableBtn.Click += async (_, _) => await CommitGroupsAsync("disable");
-        removeGroupBtn.Click += async (_, _) => await CommitGroupsAsync("delete");
+        SetColumn(right, 2);
+        split.Children.Add(right);
+        panel.Children.Add(split);
+
+        foreach (var box in new[] { groupTitle, groupIps, groupDomains, groupApps, groupNote })
+            box.TextChanged += (_, _) => OnBypassFieldEdited();
+        groupOn.Click += (_, _) => OnBypassFieldEdited();
+        groupList.SelectionChanged += (_, _) => { if (!syncingBypassForm) ShowSelectedGroup(); };
+        newBtn.Click += (_, _) => CreateNewDraftGroup();
+        discardDraftBtn.Click += (_, _) => LoadGroups();
+        saveGroupsBtn.Click += async (_, _) => await CommitGroupsAsync();
+        disableAllBypassBtn.Click += (_, _) => DisableAllDraftGroups();
+        removeGroupBtn.Click += (_, _) => RemoveSelectedDraftGroup();
+        retryCleanupBtn.Click += async (_, _) => await RetryBypassCleanupAsync();
+        goSyncAfterBypassBtn.Click += (_, _) => nav.SelectedIndex = 3;
 
         bypassCard.Child = panel;
         ApplyStyle(bypassCard, "Card");
@@ -793,14 +974,11 @@ internal sealed class LiveWorkspace : Grid
 
         var card = new StackPanel();
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var reloadBtn = new Button { Content = "刷新列表", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6) };
-        ApplyStyle(reloadBtn, "SecondaryButton");
-        DockPanel.SetDock(reloadBtn, Dock.Right);
         DockPanel.SetDock(saveSnapBtn, Dock.Right);
         saveSnapBtn.Padding = new Thickness(12, 6, 12, 6);
-        header.Children.Add(reloadBtn);
+        saveSnapBtn.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(saveSnapBtn);
-        header.Children.Add(TitleText("本机恢复点"));
+        header.Children.Add(TitleText("已保存的快照"));
         card.Children.Add(header);
 
         card.Children.Add(snapshotHost);
@@ -815,7 +993,7 @@ internal sealed class LiveWorkspace : Grid
         stack.Children.Add(Card(card));
 
         var recoveryBox = new StackPanel();
-        manualRecoverNote.Text = "当前没有待恢复的中断事务。只有极少数异常中断后才需要在这里手动处理。";
+        manualRecoverNote.Text = "当前没有中断未完成的操作。";
         manualRecoverNote.FontSize = 13;
         manualRecoverNote.Foreground = BrushOf("TextMuted", "#64748B");
         manualRecoverNote.TextWrapping = TextWrapping.Wrap;
@@ -824,9 +1002,9 @@ internal sealed class LiveWorkspace : Grid
         manualRecoverBtn.HorizontalAlignment = HorizontalAlignment.Left;
         manualRecoverBtn.Click += async (_, _) => await RecoverPendingAsync();
         recoveryBox.Children.Add(manualRecoverBtn);
-        stack.Children.Add(new Expander { Header = "异常处理：未完成事务恢复", Content = recoveryBox, IsExpanded = false });
+        manualRecoverExpander.Content = recoveryBox;
+        stack.Children.Add(manualRecoverExpander);
 
-        reloadBtn.Click += (_, _) => LoadSnapshots();
         saveSnapBtn.Click += async (_, _) => { await RunSimpleActionAsync(3, "保存一份当前系统状态的快照？"); LoadSnapshots(); };
         restoreSnapBtn.Click += async (_, _) => await RestoreSelectedSnapshotAsync();
         return stack;
@@ -847,11 +1025,18 @@ internal sealed class LiveWorkspace : Grid
         stack.Children.Add(Card(manualCard));
 
         var schedCard = new StackPanel();
-        schedCard.Children.Add(TitleText("定时自动更新"));
-        schedCard.Children.Add(MutedText("按你设定的时间与频率自动在后台刷新规则，无需手动操作。", new Thickness(0, 3, 0, 10)));
+        var schedHeader = new DockPanel();
+        ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F8FAFC", "CardBorder", "#E4EAF2", "TextMuted", "#64748B");
+        schedBadge.Child = schedBadgeText;
+        DockPanel.SetDock(schedBadge, Dock.Right);
+        schedHeader.Children.Add(schedBadge);
+        schedHeader.Children.Add(TitleText("定时自动更新"));
+        schedCard.Children.Add(schedHeader);
+        schedCard.Children.Add(MutedText("按你设定的时间与频率自动在后台刷新规则，无需手动操作。", new Thickness(0, 4, 0, 10)));
         schedCard.Children.Add(scheduleUpdatePanel);
         var btns = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
-        saveScheduleBtn.Margin = new Thickness(0, 0, 10, 0);
+        saveScheduleBtn.Margin = new Thickness(0, 0, 10, 6);
+        disableScheduleBtn.Margin = new Thickness(0, 0, 0, 6);
         saveScheduleBtn.Click += async (_, _) => await SaveScheduleAsync();
         disableScheduleBtn.Click += async (_, _) => await DisableScheduleAsync();
         btns.Children.Add(saveScheduleBtn);
@@ -869,31 +1054,117 @@ internal sealed class LiveWorkspace : Grid
     UIElement BuildDevicesPage()
     {
         var stack = new StackPanel();
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 16) };
-        (string Title, string Desc)[] platforms =
-        [
-            ("Android 手机", "导出 YAML 文件，用 Clash Meta 直接导入使用。"),
-            ("iPhone / iPad", "导出 CONF 文件，用 Shadowrocket 导入使用。"),
-            ("其他 Windows 电脑", "上传到你的私密 Secret Gist，在新电脑上一键导入（直连分组支持密码加密）。")
-        ];
-        foreach (var item in platforms)
-        {
-            var p = new StackPanel();
-            p.Children.Add(TitleText(item.Title, 14.5));
-            p.Children.Add(MutedText(item.Desc, new Thickness(0, 6, 0, 0)));
-            var c = Card(p, "Card", 0);
-            c.Margin = new Thickness(0, 0, 10, 0);
-            grid.Children.Add(c);
-        }
-        stack.Children.Add(grid);
 
-        var openCard = new StackPanel();
-        openCard.Children.Add(TitleText("导出与同步向导"));
-        openCard.Children.Add(MutedText("请先在本机完成「一键配置」。导出的文件和 Secret Gist 链接包含节点凭据，请妥善保管、切勿公开分享。", new Thickness(0, 4, 0, 14)));
-        var openBtn = new Button { Content = "打开多设备导出与同步向导", HorizontalAlignment = HorizontalAlignment.Left };
-        openBtn.Click += (_, _) => { if (!fixture && !busy) DeviceWindow.Open(owner, data); };
-        openCard.Children.Add(openBtn);
-        stack.Children.Add(Card(openCard));
+        // Card 1: Mobile QR & File Export
+        var mobileCard = new StackPanel();
+        mobileCard.Children.Add(TitleText("手机扫码或文件导入（无需 GitHub）"));
+        syncNotice.Text = "正在准备多设备同步状态…";
+        syncNotice.FontSize = 13;
+        syncNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        syncNotice.TextWrapping = TextWrapping.Wrap;
+        syncNotice.Margin = new Thickness(0, 4, 0, 12);
+        mobileCard.Children.Add(syncNotice);
+
+        var mBtns = new WrapPanel();
+        qrShareBtn.Margin = new Thickness(0, 0, 10, 6);
+        exportAndroidBtn.Margin = new Thickness(0, 0, 10, 6);
+        exportIosBtn.Margin = new Thickness(0, 0, 0, 6);
+        mBtns.Children.Add(qrShareBtn);
+        mBtns.Children.Add(exportAndroidBtn);
+        mBtns.Children.Add(exportIosBtn);
+        mobileCard.Children.Add(mBtns);
+        stack.Children.Add(Card(mobileCard));
+
+        // Card 2: One-Click Passwordless Share Bundle (.nmcfg)
+        var bundleCard = new StackPanel();
+        bundleCard.Children.Add(TitleText("打包分享给其他电脑（.nmcfg）"));
+        bundleCard.Children.Add(MutedText("一键打包当前节点、出口地区和全部「临时直连」分组为一个 .nmcfg 文件，不需要 GitHub 也不需要设密码。", new Thickness(0, 4, 0, 12)));
+        var bBtns = new WrapPanel();
+        exportBundleBtn.Margin = new Thickness(0, 0, 10, 6);
+        var goImportBtn = new Button { Content = "去导入配置包", Margin = new Thickness(0, 0, 0, 6) };
+        ApplyStyle(goImportBtn, "SecondaryButton");
+        goImportBtn.Click += (_, _) =>
+        {
+            setupExpandedByUser = true;
+            ApplySetupCardState(hasPlan);
+            nav.SelectedIndex = 0;
+            ImportLocalBundle();
+        };
+        bBtns.Children.Add(exportBundleBtn);
+        bBtns.Children.Add(goImportBtn);
+        bundleCard.Children.Add(bBtns);
+        bundleNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        bundleCard.Children.Add(bundleNotice);
+        stack.Children.Add(Card(bundleCard));
+
+        // Card 3: One-Step Passwordless Gist Sync
+        var gistCard = new StackPanel();
+        gistCard.Children.Add(TitleText("云端自动同步（GitHub Gist）"));
+        gistCard.Children.Add(MutedText("用于让手机远程订阅链接自动保持最新。留空将自动新建私有 Gist；粘贴已有链接则直接绑定更新。", new Thickness(0, 4, 0, 12)));
+
+        var urlRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        findGistBtn.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(findGistBtn, Dock.Right);
+        findGistBtn.Margin = new Thickness(8, 0, 0, 0);
+        findGistBtn.Padding = new Thickness(12, 6, 12, 6);
+        urlRow.Children.Add(findGistBtn);
+        gistUrlBox.Tag = "粘贴已有 Gist 链接，或留空自动新建";
+        AutomationProperties.SetName(gistUrlBox, "Gist 地址（留空新建）");
+        urlRow.Children.Add(gistUrlBox);
+        gistCard.Children.Add(urlRow);
+        gistCard.Children.Add(foundGists);
+
+        syncPlainDirect.Margin = new Thickness(0, 10, 0, 6);
+        syncAutoRules.Margin = new Thickness(0, 0, 0, 12);
+        gistCard.Children.Add(syncPlainDirect);
+        gistCard.Children.Add(syncAutoRules);
+
+        syncPublishBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        gistCard.Children.Add(syncPublishBtn);
+        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistCard.Children.Add(gistNotice);
+        gistCard.Children.Add(syncLinksRow);
+
+        var authBox = new StackPanel();
+        authHint.FontSize = 12.5;
+        authHint.Foreground = BrushOf("TextMuted", "#64748B");
+        authHint.TextWrapping = TextWrapping.Wrap;
+        authHint.Margin = new Thickness(0, 0, 0, 8);
+        authBox.Children.Add(authHint);
+        var tokRow = new DockPanel();
+        clearTokenBtn.VerticalAlignment = VerticalAlignment.Center;
+        saveTokenBtn.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(clearTokenBtn, Dock.Right);
+        DockPanel.SetDock(saveTokenBtn, Dock.Right);
+        clearTokenBtn.Margin = new Thickness(8, 0, 0, 0);
+        saveTokenBtn.Margin = new Thickness(8, 0, 0, 0);
+        clearTokenBtn.Padding = new Thickness(12, 6, 12, 6);
+        saveTokenBtn.Padding = new Thickness(12, 6, 12, 6);
+        tokRow.Children.Add(clearTokenBtn);
+        tokRow.Children.Add(saveTokenBtn);
+        AutomationProperties.SetName(tokenBox, "GitHub Token");
+        tokRow.Children.Add(tokenBox);
+        authBox.Children.Add(tokRow);
+        gistCard.Children.Add(new Expander
+        {
+            Header = "使用 GitHub Token 登录（可选，仅需 gist 权限）",
+            Content = authBox,
+            Margin = new Thickness(0, 14, 0, 0),
+            IsExpanded = false
+        });
+        stack.Children.Add(Card(gistCard));
+
+        qrShareBtn.Click += async (_, _) => await OpenQrShareAsync();
+        exportAndroidBtn.Click += async (_, _) => await ExportMobileFileAsync(GistLink.Android);
+        exportIosBtn.Click += async (_, _) => await ExportMobileFileAsync(GistLink.Ios);
+        exportBundleBtn.Click += async (_, _) => await ExportShareBundleAsync();
+        findGistBtn.Click += async (_, _) => await FindGistsAsync();
+        foundGists.SelectionChanged += (_, _) => { if (foundGists.SelectedItem is string page) gistUrlBox.Text = page; };
+        gistUrlBox.TextChanged += (_, _) => syncPublishBtn.Content = gistUrlBox.Text.Trim().Length == 0 ? "一键创建并同步" : "一键更新并绑定";
+        syncPublishBtn.Click += async (_, _) => await PublishGistOneStepAsync();
+        syncAutoRules.Click += async (_, _) => await ToggleAutoSyncAsync();
+        saveTokenBtn.Click += (_, _) => SaveGithubToken();
+        clearTokenBtn.Click += (_, _) => ClearGithubToken();
         return stack;
     }
 
@@ -902,13 +1173,9 @@ internal sealed class LiveWorkspace : Grid
         var stack = new StackPanel();
         var panel = new StackPanel();
         var toolbar = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var exportBtn = new Button { Content = "导出脱敏诊断包", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6) };
-        var refreshBtn = new Button { Content = "刷新", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6) };
-        ApplyStyle(refreshBtn, "SecondaryButton");
+        var exportBtn = new Button { Content = "导出脱敏诊断包", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(exportBtn, Dock.Right);
-        DockPanel.SetDock(refreshBtn, Dock.Right);
         toolbar.Children.Add(exportBtn);
-        toolbar.Children.Add(refreshBtn);
         logMode.ItemsSource = new[] { "本地健康摘要", "历史网络验收", "最近操作日志", "错误日志", "演练恢复", "重配记录", "性能统计", "存储与清理" };
         logMode.SelectedIndex = 0;
         AutomationProperties.SetName(logMode, "日志类别");
@@ -924,8 +1191,14 @@ internal sealed class LiveWorkspace : Grid
         cleanAge.ItemsSource = new[] { "7 天", "30 天", "90 天", "180 天" };
         cleanAge.SelectedIndex = 1;
         cleanRow.Margin = new Thickness(0, 0, 0, 8);
-        cleanAge.Margin = new Thickness(8, 0, 8, 0);
-        cleanConfirmBtn.Margin = new Thickness(8, 0, 0, 0);
+        cleanType.Margin = new Thickness(0, 0, 8, 6);
+        cleanType.VerticalAlignment = VerticalAlignment.Center;
+        cleanAge.Margin = new Thickness(0, 0, 8, 6);
+        cleanAge.VerticalAlignment = VerticalAlignment.Center;
+        cleanScanBtn.Margin = new Thickness(0, 0, 8, 6);
+        cleanScanBtn.VerticalAlignment = VerticalAlignment.Center;
+        cleanConfirmBtn.Margin = new Thickness(0, 0, 0, 6);
+        cleanConfirmBtn.VerticalAlignment = VerticalAlignment.Center;
         cleanRow.Children.Add(cleanType);
         cleanRow.Children.Add(cleanAge);
         cleanRow.Children.Add(cleanScanBtn);
@@ -943,6 +1216,7 @@ internal sealed class LiveWorkspace : Grid
         var foot = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(openLogDirBtn, Dock.Right);
         openLogDirBtn.Padding = new Thickness(12, 6, 12, 6);
+        openLogDirBtn.VerticalAlignment = VerticalAlignment.Center;
         foot.Children.Add(openLogDirBtn);
         logNote.FontSize = 13;
         logNote.Foreground = BrushOf("TextMuted", "#64748B");
@@ -952,7 +1226,6 @@ internal sealed class LiveWorkspace : Grid
         panel.Children.Add(foot);
 
         logMode.SelectionChanged += (_, _) => { if (logsLoaded) _ = ReadLogsAsync(); };
-        refreshBtn.Click += (_, _) => _ = ReadLogsAsync();
         recordList.SelectionChanged += (_, _) => ShowSelectedLogRecord();
         cleanType.SelectionChanged += (_, _) => ResetCleanup();
         cleanAge.SelectionChanged += (_, _) => ResetCleanup();
@@ -962,6 +1235,13 @@ internal sealed class LiveWorkspace : Grid
         openLogDirBtn.Click += (_, _) => OpenLogFolder();
 
         stack.Children.Add(Card(panel));
+        return stack;
+    }
+
+    UIElement BuildHelpAndLogsPage()
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(BuildHelpPage());
         return stack;
     }
 
@@ -1020,18 +1300,35 @@ internal sealed class LiveWorkspace : Grid
         }
         stack.Children.Add(Card(faqCard));
 
-        // Advanced Self-check (collapsed by default!)
+        // Logs & Diagnostics (collapsed by default inside Help & Troubleshooting)
+        var logsExp = new Expander
+        {
+            Header = "运行日志、诊断包与旧文件清理",
+            Content = BuildLogsPage(),
+            Margin = new Thickness(0, 0, 0, 12),
+            IsExpanded = false
+        };
+        logsExp.Expanded += (_, _) => { if (!fixture && !logsLoaded) _ = ReadLogsAsync(); };
+        stack.Children.Add(logsExp);
+
+        // Advanced tools (self-check + legacy encrypted sync)
         var diagPanel = new StackPanel();
-        diagPanel.Children.Add(MutedText("仅检查本机便携目录权限、进程通信和权限限制。不访问网络，也不修改任何设置。", new Thickness(0, 0, 0, 10)));
-        selfCheckBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        diagPanel.Children.Add(MutedText("检查程序目录权限与后台通信是否正常，不联网也不修改系统设置。", new Thickness(0, 0, 0, 10)));
+        var advBtns = new WrapPanel();
+        selfCheckBtn.Margin = new Thickness(0, 0, 10, 6);
         selfCheckBtn.Click += async (_, _) => await RunSelfCheckAsync();
-        diagPanel.Children.Add(selfCheckBtn);
+        var legacySyncBtn = new Button { Content = "旧版密码加密同步向导", Margin = new Thickness(0, 0, 0, 6) };
+        ApplyStyle(legacySyncBtn, "SecondaryButton");
+        legacySyncBtn.Click += (_, _) => { if (!fixture && !busy) DeviceWindow.Open(owner, data); };
+        advBtns.Children.Add(selfCheckBtn);
+        advBtns.Children.Add(legacySyncBtn);
+        diagPanel.Children.Add(advBtns);
         selfCheckText.FontSize = 13;
         selfCheckText.Foreground = BrushOf("TextSecondary", "#475569");
         selfCheckText.TextWrapping = TextWrapping.Wrap;
         selfCheckText.Margin = new Thickness(0, 10, 0, 0);
         diagPanel.Children.Add(selfCheckText);
-        stack.Children.Add(new Expander { Header = "高级：运行程序环境自检", Content = diagPanel, IsExpanded = false });
+        stack.Children.Add(new Expander { Header = "高级工具：环境自检与旧版加密同步", Content = diagPanel, IsExpanded = false });
         return stack;
     }
 
@@ -1046,11 +1343,10 @@ internal sealed class LiveWorkspace : Grid
         bodyScroll.ScrollToTop();
         if (fixture) return;
         if (i == 0) _ = RefreshHomeAndPendingAsync();
-        if (i == 1) _ = acceptanceView.Refresh(true);
+        if (i == 1) { _ = acceptanceView.Refresh(true); LoadRules(); }
         if (i == 2 && !groupsLoaded) LoadGroups();
-        if (i == 3 && !snapshotsLoaded) LoadSnapshots();
-        if (i == 4 && !rulesLoaded) LoadRules();
-        if (i == 6 && !logsLoaded) _ = ReadLogsAsync();
+        if (i == 3 && !syncLoaded) _ = RefreshSyncAsync();
+        if (i == 4 && !snapshotsLoaded) LoadSnapshots();
     }
 
     async Task RefreshCurrentPage()
@@ -1060,12 +1356,11 @@ internal sealed class LiveWorkspace : Grid
         switch (nav.SelectedIndex)
         {
             case 0: await LoadSourcesAsync(true); break;
-            case 1: await acceptanceView.Refresh(true); break;
+            case 1: await acceptanceView.Refresh(true); LoadRules(); break;
             case 2: LoadGroups(); break;
-            case 3: LoadSnapshots(); break;
-            case 4: LoadRules(); break;
-            case 6: await ReadLogsAsync(); break;
-            case 7: await CheckSoftwareAsync(true); break;
+            case 3: await RefreshSyncAsync(); break;
+            case 4: LoadSnapshots(); break;
+            case 5: await CheckSoftwareAsync(true); if (logsLoaded) await ReadLogsAsync(); break;
         }
     }
 
@@ -1081,11 +1376,13 @@ internal sealed class LiveWorkspace : Grid
             pendingButton.Visibility = pending.Index > 0 ? Visibility.Visible : Visibility.Collapsed;
             manualRecoverNote.Text = $"{pending.Title}：{pending.Detail}";
             manualRecoverBtn.Visibility = pending.Index > 0 ? Visibility.Visible : Visibility.Collapsed;
+            manualRecoverExpander.Visibility = Visibility.Visible;
         }
         else
         {
-            manualRecoverNote.Text = "当前没有待恢复的中断事务。只有极少数异常中断后才需要在这里手动处理。";
+            manualRecoverNote.Text = "当前没有中断未完成的操作。";
             manualRecoverBtn.Visibility = Visibility.Collapsed;
+            manualRecoverExpander.Visibility = Visibility.Collapsed;
         }
 
         var plan = await Task.Run(readPlan);
@@ -1099,15 +1396,32 @@ internal sealed class LiveWorkspace : Grid
         UpdateApplyEnabled();
     }
 
+    void ApplySetupCardState(bool configured)
+    {
+        if (!configured)
+        {
+            setupCardTitle.Text = "选择你的海外节点";
+            setupCardSubtitle.Text = "新手保持默认「选订阅节点」即可；如需导入配置包或设置链式 / 静态 IP，切换上方模式标签。";
+            toggleSetupBtn.Visibility = Visibility.Collapsed;
+            setupBody.Visibility = Visibility.Visible;
+            return;
+        }
+        setupCardTitle.Text = "更换节点或重新配置";
+        setupCardSubtitle.Text = "当前配置已生效；如需更换节点、导入配置包或切换连接方式，点击右侧展开。";
+        toggleSetupBtn.Visibility = Visibility.Visible;
+        toggleSetupBtn.Content = setupExpandedByUser ? "收起配置表单" : "展开配置表单";
+        setupBody.Visibility = setupExpandedByUser ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     void RenderHero(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending)
     {
+        hasPlan = plan != null;
+        ApplySetupCardState(hasPlan);
         heroMeta.Children.Clear();
         heroActions.Children.Clear();
         if (pending != null)
         {
-            heroBadge.Background = BrushOf("DangerSoft", "#FEF2F2");
-            heroBadgeText.Foreground = BrushOf("DangerText", "#B91C1C");
-            heroBadgeText.Text = "需要恢复";
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "需要恢复", "DangerSoft", "#FEF2F2", "DangerBorder", "#FECACA", "DangerText", "#B91C1C");
             heroTitle.Text = "请先处理未完成的恢复记录";
             heroDesc.Text = pending.Detail;
             stepperRow.Visibility = Visibility.Collapsed;
@@ -1116,43 +1430,48 @@ internal sealed class LiveWorkspace : Grid
         }
         if (plan == null)
         {
-            heroBadge.Background = BrushOf("WarningBg", "#FFFBEB");
-            heroBadgeText.Foreground = BrushOf("WarningText", "#92400E");
-            heroBadgeText.Text = "尚未配置";
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "尚未配置", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
             heroTitle.Text = "开始配置你的 Windows 网络环境";
             heroDesc.Text = "按下面 3 步操作，即可完成固定海外节点分流、防漏流防火墙、IPv6 关闭与地区时区匹配。首次配置前会自动保存恢复点。";
             stepperRow.Visibility = Visibility.Visible;
+            whatCard.Visibility = Visibility.Visible;
             moreOps.Visibility = Visibility.Collapsed;
             return;
         }
 
         stepperRow.Visibility = Visibility.Collapsed;
+        whatCard.Visibility = Visibility.Collapsed;
         moreOps.Visibility = Visibility.Visible;
         bool verified = state?.Last != null && state.Last.At >= state.AppliedAt &&
                         state.Last.Revision == state.Revision &&
                         state.Last.Coverage() == Coverage.Full &&
                         state.Last.Passed(state.Revision, Audit.Version, false);
-        heroBadge.Background = verified ? BrushOf("AccentSoft", "#E8F7F4") : BrushOf("WarningBg", "#FFFBEB");
-        heroBadgeText.Foreground = verified ? BrushOf("AccentText", "#0F5E56") : BrushOf("WarningText", "#92400E");
-        heroBadgeText.Text = verified ? "已配置 · 验收通过" : "已配置 · 待验收";
-        heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成本机配置" : $"当前节点：{plan.Node}";
+        if (verified)
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 验收通过", "AccentSoft", "#E8F7F4", "InfoBorder", "#CCFBF1", "AccentText", "#0F5E56");
+        else
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 待验收", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
+        heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成当前电脑配置" : $"当前节点：{plan.Node}";
         heroDesc.Text = verified
-            ? "本机网络配置已写入，且最近一次完整网络验收已通过。你可以随时在左侧切换直连、更新规则或恢复快照。"
-            : "本机配置已写入，但尚未检测到与当前配置匹配的完整验收记录。建议点击下方按钮执行一次验收。";
+            ? "当前网络配置已写入，且最近一次完整网络验收已通过。你可以随时在左侧管理直连、更新规则或恢复快照。"
+            : "当前配置已写入，但尚未检测到与当前配置匹配的完整验收记录。建议点击下方按钮执行一次验收。";
 
-        if (!string.IsNullOrWhiteSpace(plan.Region)) heroMeta.Children.Add(Pill("出口地区 " + plan.Region, "#E8F7F4", "#0F5E56"));
-        if (plan.ConfiguredAt is { } at) heroMeta.Children.Add(Pill($"配置时间 {at.LocalDateTime:yyyy-MM-dd HH:mm}", "#F1F5F9", "#334155"));
+        if (!string.IsNullOrWhiteSpace(plan.Region)) heroMeta.Children.Add(Pill("出口地区 " + plan.Region, "#E8F7F4", "#0F5E56", "#CCFBF1"));
+        if (plan.ConfiguredAt is { } at) heroMeta.Children.Add(Pill($"配置时间 {at.LocalDateTime:yyyy-MM-dd HH:mm}", "#F8FAFC", "#475569", "#E4EAF2"));
 
-        var goAudit = new Button { Content = "去网络验收", Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(14, 7, 14, 7) };
-        var goRules = new Button { Content = "更新规则", Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(14, 7, 14, 7) };
-        var goSnap = new Button { Content = "恢复快照", Padding = new Thickness(14, 7, 14, 7) };
+        var goAudit = new Button { Content = "去网络验收", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
+        var goRules = new Button { Content = "更新分流规则", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
+        var goBypass = new Button { Content = "管理临时直连", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
+        var goSnap = new Button { Content = "恢复快照", Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(14, 7, 14, 7) };
         ApplyStyle(goRules, "SecondaryButton");
+        ApplyStyle(goBypass, "SecondaryButton");
         ApplyStyle(goSnap, "SecondaryButton");
         goAudit.Click += (_, _) => nav.SelectedIndex = 1;
-        goRules.Click += (_, _) => nav.SelectedIndex = 4;
-        goSnap.Click += (_, _) => nav.SelectedIndex = 3;
+        goRules.Click += (_, _) => { nav.SelectedIndex = 1; _ = Dispatcher.BeginInvoke(() => rulesSection?.BringIntoView()); };
+        goBypass.Click += (_, _) => nav.SelectedIndex = 2;
+        goSnap.Click += (_, _) => nav.SelectedIndex = 4;
         heroActions.Children.Add(goAudit);
         heroActions.Children.Add(goRules);
+        heroActions.Children.Add(goBypass);
         heroActions.Children.Add(goSnap);
     }
 
@@ -1169,15 +1488,17 @@ internal sealed class LiveWorkspace : Grid
             sourceRevision = choices.Revision;
             sourcesLoaded = true;
             setupForm.IsEnabled = true;
+            reloadSubsButton.Visibility = choices.Sources.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             setupLoadNote.Text = choices.Sources.Length == 0
-                ? "暂未检测到 Clash 订阅，请先打开 Clash Verge Rev 导入订阅后再点「刷新订阅列表」。"
+                ? "暂未检测到 Clash 订阅，请先打开 Clash Verge Rev 导入订阅后再点「重新检测订阅」。"
                 : $"已读取 {choices.Sources.Length} 个订阅，请选择海外节点并确认出口地区。";
         }
         catch
         {
             sourceRevision = null;
             setupForm.Load([]);
-            setupLoadNote.Text = "无法读取订阅列表，请确认 Clash Verge Rev 已安装并导入订阅后重试。";
+            reloadSubsButton.Visibility = Visibility.Visible;
+            setupLoadNote.Text = "未检测到已初始化的 Clash Verge Rev 配置目录。请先安装并打开一次 Clash Verge Rev（启用服务模式），再点击「重新检测订阅」。";
         }
         finally
         {
@@ -1188,7 +1509,35 @@ internal sealed class LiveWorkspace : Grid
 
     void UpdateApplyEnabled()
     {
-        applyButton.IsEnabled = !busy && currentPending == null && sourceRevision != null && setupForm.Ready();
+        bool ready = setupForm.Ready();
+        applyButton.IsEnabled = !busy && currentPending == null && sourceRevision != null && ready;
+        if (busy)
+        {
+            applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+            applyHint.Text = "任务正在执行，请稍候…";
+        }
+        else if (currentPending != null)
+        {
+            applyHint.Foreground = BrushOf("DangerText", "#B91C1C");
+            applyHint.Text = "请先处理顶部提示的未完成操作。";
+        }
+        else if (sourceRevision == null)
+        {
+            applyHint.Foreground = BrushOf("WarningText", "#92400E");
+            applyHint.Text = setupForm.IsImportMode
+                ? "请先安装并启动一次 Clash Verge Rev（无需导入机场订阅），再点击「重新检测订阅」即可应用导入的配置。"
+                : "尚未成功读取订阅列表，请先点击「重新检测订阅」。";
+        }
+        else if (!ready)
+        {
+            applyHint.Foreground = BrushOf("WarningText", "#92400E");
+            applyHint.Text = setupForm.ReadinessHint();
+        }
+        else
+        {
+            applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+            applyHint.Text = "点击后先预览变更清单，再弹出 Windows 管理员授权（完成后自动验收约 1–2 分钟）。";
+        }
     }
 
     void SetBusy(bool value)
@@ -1200,14 +1549,23 @@ internal sealed class LiveWorkspace : Grid
         fullAuditBtn.IsEnabled = !value && currentPending == null;
         quickVerifyBtn.IsEnabled = !value && currentPending == null;
         saveSnapBtn.IsEnabled = !value && currentPending == null;
-        restoreSnapBtn.IsEnabled = !value && currentPending == null && snapshotPicker != null;
-        updateNowBtn.IsEnabled = !value && currentPending == null;
-        saveScheduleBtn.IsEnabled = !value && currentPending == null;
-        disableScheduleBtn.IsEnabled = !value && currentPending == null;
+        restoreSnapBtn.IsEnabled = !value && currentPending == null && snapshotPicker?.SelectedSnapshot is { Valid: true };
+        updateNowBtn.IsEnabled = !value && currentPending == null && hasPlan;
+        saveScheduleBtn.IsEnabled = !value && currentPending == null && hasPlan;
+        disableScheduleBtn.IsEnabled = !value && currentPending == null && hasPlan && scheduleActive;
         bypassCard.IsEnabled = !value;
+        UpdateBypassDirtyUi();
         pendingButton.IsEnabled = !value;
         manualRecoverBtn.IsEnabled = !value;
-        if (value) dockCard.Visibility = Visibility.Visible;
+        if (value)
+        {
+            dockCard.Visibility = Visibility.Visible;
+            dismissDockBtn.Visibility = Visibility.Collapsed;
+        }
+        else if (dockCard.Visibility == Visibility.Visible)
+        {
+            dismissDockBtn.Visibility = Visibility.Visible;
+        }
     }
 
     async Task ApplyNowAsync()
@@ -1223,10 +1581,17 @@ internal sealed class LiveWorkspace : Grid
                 try { await setupForm.FinishImport(owner, id); }
                 catch { MessageBox.Show(owner, "节点已应用，但导入来源记录或直连分组保存未完成。", "网络配置中心"); }
                 setupForm.Reset();
+                setupExpandedByUser = false;
                 sourcesLoaded = false;
                 await LoadSourcesAsync(true);
             }
-            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            string applyMsg = code switch
+            {
+                0 => "配置已完成并通过网络验收！\n\n请重启一次电脑，以使系统 IPv6 关闭、地区与时区设置完全生效。",
+                4 => "配置已写入，但自动验收未全部通过。\n\n建议打开「网络与规则」查看验收详情；如需完整生效也请先重启一次电脑。",
+                _ => LiveActions.Result(code)
+            };
+            MessageBox.Show(owner, applyMsg, "网络配置中心");
         }
         catch (Exception error)
         {
@@ -1269,7 +1634,19 @@ internal sealed class LiveWorkspace : Grid
         try
         {
             int code = await LiveActions.Execute(p.Index, p.Target, "", _ => ConfirmDialog($"立即恢复：{p.Title}？"), owner: owner, dock: dock);
-            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            if (p.Index == 14 && code == 0)
+            {
+                MessageBox.Show(owner, "即将退出并自动完成软件更新恢复。", "网络配置中心");
+                SetBusy(false);
+                owner.Close();
+                return;
+            }
+            if (p.Index == 2)
+            {
+                LoadSnapshots();
+                MessageBox.Show(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code), "网络配置中心");
+            }
+            else MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
         }
         catch (Exception error)
         {
@@ -1329,82 +1706,261 @@ internal sealed class LiveWorkspace : Grid
         finally { readPolicyBtn.IsEnabled = true; }
     }
 
-    // Bypass groups
+    // Bypass groups (draft batch editor)
+    void UpdateBypassDirtyUi()
+    {
+        bypassDirtyBanner.Visibility = bypassDirty ? Visibility.Visible : Visibility.Collapsed;
+        saveGroupsBtn.Content = bypassDirty ? "保存并应用全部变更 *" : "保存并应用全部变更";
+        saveGroupsBtn.IsEnabled = !busy && savedGroups != null && bypassDirty;
+        disableAllBypassBtn.IsEnabled = !busy && savedGroups != null && draftGroups.Any(g => g.Enabled);
+        retryCleanupBtn.Visibility = File.Exists(Path.Combine(data.Root, "direct-cleanup.json")) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void RefreshDraftListLabels()
+    {
+        bool prev = syncingBypassForm;
+        syncingBypassForm = true;
+        try
+        {
+            groupList.ItemsSource = draftGroups.Select(g => (g.Enabled ? "● " : "○ ") + (string.IsNullOrWhiteSpace(g.Name) ? "（未命名分组）" : g.Name)).ToArray();
+            groupList.SelectedIndex = editingIndex >= 0 && editingIndex < draftGroups.Count ? editingIndex : -1;
+        }
+        finally { syncingBypassForm = prev; }
+    }
+
     void LoadGroups(string? selectedId = null)
     {
         try
         {
             savedGroups = bypass.Load();
             groupsLoaded = true;
-            groupList.ItemsSource = savedGroups.Groups.Select(g => (g.Enabled ? "已开启" : "已关闭") + "  ·  " + g.Name).ToArray();
-            groupList.SelectedIndex = selectedId == null ? (savedGroups.Groups.Length > 0 ? 0 : -1) : Array.FindIndex(savedGroups.Groups, g => g.Id == selectedId);
-            ShowSelectedGroup();
+            draftGroups.Clear();
+            draftGroups.AddRange(savedGroups.Groups);
+            bypassDirty = false;
+            goSyncAfterBypassBtn.Visibility = Visibility.Collapsed;
+            editingIndex = selectedId == null ? (draftGroups.Count > 0 ? 0 : -1) : draftGroups.FindIndex(g => g.Id == selectedId);
+            RefreshDraftListLabels();
+            ShowSelectedGroup(isNew: draftGroups.Count == 0);
+            UpdateBypassDirtyUi();
             groupNotice.Foreground = BrushOf("TextMuted", "#64748B");
-            groupNotice.Text = $"已保存 {savedGroups.Groups.Length} / 30 组，启用 {savedGroups.Groups.Count(g => g.Enabled)} 组。保存后会更新本机已托管规则。";
+            groupNotice.Text = $"已保存 {savedGroups.Groups.Length} / 30 组，启用 {savedGroups.Groups.Count(g => g.Enabled)} 组。支持一次编辑多个分组后统一保存。";
         }
         catch
         {
             savedGroups = null;
-            groupList.ItemsSource = null;
+            draftGroups.Clear();
+            editingIndex = -1;
+            bypassDirty = false;
+            RefreshDraftListLabels();
             ShowSelectedGroup();
+            UpdateBypassDirtyUi();
+            groupNotice.Foreground = BrushOf("DangerText", "#B91C1C");
             groupNotice.Text = "无法读取直连分组，已保留原文件并停止写入。";
         }
     }
 
     PrivateGroup? SelectedGroup()
-        => groupList.SelectedIndex is int i && i >= 0 && i < savedGroups?.Groups.Length ? savedGroups.Groups[i] : null;
+        => editingIndex >= 0 && editingIndex < draftGroups.Count ? draftGroups[editingIndex] : null;
 
-    void ShowSelectedGroup()
+    void ShowSelectedGroup(bool isNew = false)
     {
-        var item = SelectedGroup();
-        removeGroupBtn.IsEnabled = item != null;
-        groupTitle.Text = item?.Name ?? "";
-        groupNote.Text = item?.Note ?? "";
-        groupOn.IsChecked = item?.Enabled ?? false;
-        groupIps.Text = string.Join(Environment.NewLine, item?.Ips ?? []);
-        groupDomains.Text = string.Join(Environment.NewLine, item?.Domains ?? []);
-        groupApps.Text = string.Join(Environment.NewLine, item?.Processes ?? []);
+        syncingBypassForm = true;
+        try
+        {
+            editingIndex = isNew ? -1 : groupList.SelectedIndex;
+            var item = SelectedGroup();
+            removeGroupBtn.IsEnabled = item != null;
+            groupTitle.Text = item?.Name ?? "";
+            groupNote.Text = item?.Note ?? "";
+            groupOn.IsChecked = item?.Enabled ?? isNew;
+            groupIps.Text = string.Join(Environment.NewLine, item?.Ips ?? []);
+            groupDomains.Text = string.Join(Environment.NewLine, item?.Domains ?? []);
+            groupApps.Text = string.Join(Environment.NewLine, item?.Processes ?? []);
+        }
+        finally { syncingBypassForm = false; }
     }
 
-    async Task CommitGroupsAsync(string action)
+    void CreateNewDraftGroup()
+    {
+        if (savedGroups == null) return;
+        syncingBypassForm = true;
+        try { groupList.SelectedIndex = -1; }
+        finally { syncingBypassForm = false; }
+        ShowSelectedGroup(isNew: true);
+        groupTitle.Focus();
+    }
+
+    void OnBypassFieldEdited()
+    {
+        if (syncingBypassForm || savedGroups == null) return;
+        if (editingIndex < 0)
+        {
+            if (draftGroups.Count >= 30)
+            {
+                groupNotice.Foreground = BrushOf("DangerText", "#B91C1C");
+                groupNotice.Text = "最多支持 30 个临时直连分组。";
+                return;
+            }
+            string id = "custom-" + Guid.NewGuid().ToString("N")[..10];
+            draftGroups.Add(new PrivateGroup(id, groupTitle.Text, groupOn.IsChecked == true,
+                groupIps.Text.Split('\n'), groupDomains.Text.Split('\n'), groupApps.Text.Split('\n'), groupNote.Text));
+            editingIndex = draftGroups.Count - 1;
+            removeGroupBtn.IsEnabled = true;
+        }
+        else if (editingIndex < draftGroups.Count)
+        {
+            var old = draftGroups[editingIndex];
+            draftGroups[editingIndex] = new PrivateGroup(old.Id, groupTitle.Text, groupOn.IsChecked == true,
+                groupIps.Text.Split('\n'), groupDomains.Text.Split('\n'), groupApps.Text.Split('\n'), groupNote.Text);
+        }
+        bypassDirty = true;
+        RefreshDraftListLabels();
+        UpdateBypassDirtyUi();
+    }
+
+    void DisableAllDraftGroups()
+    {
+        if (fixture || busy || savedGroups == null || draftGroups.Count == 0) return;
+        for (int i = 0; i < draftGroups.Count; i++) draftGroups[i] = draftGroups[i] with { Enabled = false };
+        bypassDirty = true;
+        RefreshDraftListLabels();
+        ShowSelectedGroup(isNew: editingIndex < 0);
+        UpdateBypassDirtyUi();
+        groupNotice.Foreground = BrushOf("WarningText", "#92400E");
+        groupNotice.Text = "已将全部分组设为关闭，点击「保存并应用全部变更」后生效。";
+    }
+
+    void RemoveSelectedDraftGroup()
+    {
+        if (fixture || busy || savedGroups == null || editingIndex < 0 || editingIndex >= draftGroups.Count) return;
+        string removedName = draftGroups[editingIndex].Name;
+        draftGroups.RemoveAt(editingIndex);
+        editingIndex = draftGroups.Count > 0 ? Math.Min(editingIndex, draftGroups.Count - 1) : -1;
+        bypassDirty = true;
+        RefreshDraftListLabels();
+        ShowSelectedGroup(isNew: editingIndex < 0);
+        UpdateBypassDirtyUi();
+        groupNotice.Foreground = BrushOf("WarningText", "#92400E");
+        groupNotice.Text = $"已从草稿中移除「{removedName}」，点击「保存并应用全部变更」后生效。";
+    }
+
+    bool HasGistBindingFile()
+    {
+        try { return Directory.EnumerateFiles(data.Root, "binding-*.json").Any(); }
+        catch { return false; }
+    }
+
+    async Task CommitGroupsAsync()
     {
         if (fixture || busy || savedGroups == null) return;
-        var selected = SelectedGroup();
-        var list = savedGroups.Groups.ToList();
-        string? id = selected?.Id;
-        if (action == "save")
+        if (draftGroups.Count > 30)
         {
-            id ??= "custom-" + Guid.NewGuid().ToString("N")[..10];
-            var group = new PrivateGroup(id, groupTitle.Text, groupOn.IsChecked == true, groupIps.Text.Split('\n'),
-                groupDomains.Text.Split('\n'), groupApps.Text.Split('\n'), groupNote.Text);
-            if (selected == null) list.Add(group); else list[groupList.SelectedIndex] = group;
+            groupNotice.Foreground = BrushOf("DangerText", "#B91C1C");
+            groupNotice.Text = "最多支持 30 个临时直连分组，请先删除多余分组。";
+            return;
         }
-        else if (action == "disable") list = list.Select(g => g with { Enabled = false }).ToList();
-        else if (action == "delete" && selected != null) { list.Remove(selected); id = null; }
-        else return;
+        var normalized = new List<PrivateGroup>(draftGroups.Count);
+        for (int idx = 0; idx < draftGroups.Count; idx++)
+        {
+            try { normalized.Add(draftGroups[idx].Normalize()); }
+            catch (InvalidDataException ex)
+            {
+                editingIndex = idx;
+                RefreshDraftListLabels();
+                ShowSelectedGroup();
+                groupNotice.Foreground = BrushOf("DangerText", "#B91C1C");
+                groupNotice.Text = $"第 {idx + 1} 个分组无法保存：" + (string.IsNullOrWhiteSpace(ex.Message) ? "请检查名称、格式或保护域名。" : ex.Message);
+                if (string.IsNullOrWhiteSpace(groupTitle.Text)) groupTitle.Focus();
+                return;
+            }
+        }
 
-        string opLabel = action switch { "delete" => "删除已选分组", "disable" => "关闭全部分组", _ => "保存直连分组" };
-        if (!ConfirmDialog($"{opLabel}并更新本机托管规则？受影响的连接可能短暂中断。")) return;
+        string? keepId = SelectedGroup()?.Id;
+        if (!ConfirmDialog($"保存并应用全部 {normalized.Count} 个直连分组（启用 {normalized.Count(g => g.Enabled)} 个）？受影响的连接可能短暂中断。")) return;
 
         SetBusy(true);
         try
         {
             string revision = savedGroups.Revision;
-            var result = await Task.Run(() => WindowsHost.Groups().Save(revision, list));
-            LoadGroups(id);
-            if (result.Cleanup is { Complete: false } report)
+            bool configured = File.Exists(Path.Combine(data.Root, "plan.json"));
+            int code = 0;
+            if (configured)
             {
-                groupNotice.Foreground = Brushes.DarkOrange;
-                groupNotice.Text = "规则已保存。" + (!report.Available ? "无法核实连接清理结果。" : $"{report.Failed} 条清理失败。") +
-                    (report.DnsFlushed ? "" : "DNS 缓存刷新未确认。");
+                var req = new HostMessage(HostMode.Bypass, Identity.Current(), SourceRevision: revision, Groups: normalized.ToArray());
+                (_, code) = await Task.Run(() => Broker.Send(req, default));
+                if (code == 3) return;
+                if (code is not (0 or 14)) { groupNotice.Foreground = BrushOf("DangerText", "#B91C1C"); groupNotice.Text = LiveActions.Result(code); return; }
+            }
+            else
+            {
+                await Task.Run(() => bypass.Save(revision, normalized));
+            }
+            LoadGroups(keepId);
+            if (code == 14)
+            {
+                groupNotice.Foreground = BrushOf("WarningText", "#92400E");
+                groupNotice.Text = LiveActions.Result(14) + " 可点击「重试清理连接与刷新 DNS」。";
+                retryCleanupBtn.Visibility = Visibility.Visible;
+            }
+            else if (HasGistBindingFile())
+            {
+                goSyncAfterBypassBtn.Visibility = Visibility.Visible;
+                groupNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                groupNotice.Text = $"已保存 {normalized.Count} 组（启用 {normalized.Count(g => g.Enabled)} 组）。如需同步到其他设备，可点击「去多设备同步」。";
             }
         }
-        catch (InvalidDataException) { groupNotice.Text = "保存失败，请检查名称、格式、数量与保护范围；如列表已变化请先刷新。"; }
-        catch { groupNotice.Text = "无法保存，请检查分组格式及文件占用后重试。"; }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            groupNotice.Text = "已取消保存，草稿已保留。";
+        }
+        catch (InvalidDataException) { groupNotice.Foreground = BrushOf("DangerText", "#B91C1C"); groupNotice.Text = "保存失败，请检查名称、格式、数量与保护范围；如列表已变化请先刷新。"; }
+        catch { groupNotice.Foreground = BrushOf("DangerText", "#B91C1C"); groupNotice.Text = "无法保存，请检查分组格式、权限及文件占用后重试。"; }
+        finally { SetBusy(false); }
+    }
+
+    async Task RetryBypassCleanupAsync()
+    {
+        if (fixture || busy) return;
+        SetBusy(true);
+        try
+        {
+            string revision = bypass.Load().Revision;
+            var req = new HostMessage(HostMode.BypassCleanup, Identity.Current(), SourceRevision: revision);
+            var (_, code) = await Task.Run(() => Broker.Send(req, default));
+            if (code == 0)
+            {
+                groupNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                groupNotice.Text = "已完成残留连接清理与 DNS 刷新。";
+                retryCleanupBtn.Visibility = Visibility.Collapsed;
+            }
+            else if (code == 3)
+            {
+                groupNotice.Text = "已取消重试清理。";
+            }
+            else
+            {
+                groupNotice.Foreground = BrushOf("WarningText", "#92400E");
+                groupNotice.Text = LiveActions.Result(code);
+            }
+        }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            groupNotice.Text = "已取消重试清理。";
+        }
+        catch
+        {
+            groupNotice.Foreground = BrushOf("DangerText", "#B91C1C");
+            groupNotice.Text = "重试清理未完成，请稍后重试或查看日志。";
+        }
         finally { SetBusy(false); }
     }
 
     // Snapshots
+    void UpdateRestoreButton()
+    {
+        restoreSnapBtn.IsEnabled = !busy && currentPending == null && snapshotPicker?.SelectedSnapshot is { Valid: true };
+    }
+
     void LoadSnapshots()
     {
         snapshotHost.Children.Clear();
@@ -1415,15 +1971,18 @@ internal sealed class LiveWorkspace : Grid
                 readSnapshots,
                 WindowsHost.DeleteSnapshot,
                 id => ConfirmDialog($"永久删除快照 {id}？此操作不可撤销。"));
+            snapshotPicker.SelectionChanged += UpdateRestoreButton;
             snapshotHost.Children.Add(snapshotPicker);
             snapshotsLoaded = true;
-            snapshotNote.Text = "首次恢复点和使用中的快照受保护不可删除。";
+            snapshotNote.Text = snapshotPicker.SelectedSnapshot == null
+                ? "暂无恢复点。首次完成「一键配置」时会自动保存首次恢复点，也可点击右上角随时手动保存。"
+                : "首次恢复点和使用中的快照受保护不可删除。";
         }
         catch
         {
             snapshotNote.Text = "无法读取快照列表，请检查任务状态和目录权限。";
         }
-        restoreSnapBtn.IsEnabled = !busy && currentPending == null && snapshotPicker != null;
+        UpdateRestoreButton();
     }
 
     async Task RestoreSelectedSnapshotAsync()
@@ -1432,11 +1991,17 @@ internal sealed class LiveWorkspace : Grid
         string id;
         try { id = snapshotPicker.RestoreId; }
         catch { snapshotNote.Text = "请先选择一个有效的快照。"; return; }
+        var info = snapshotPicker.SelectedSnapshot;
+        string kindText = info == null ? "快照" : info.Default ? "首次恢复点（受保护）" : info.Kind == "auto" ? "自动快照" : "手动快照";
+        string timeText = info != null && DateTimeOffset.TryParse(info.Time, out var dt) ? dt.LocalDateTime.ToString("yyyy-MM-dd HH:mm") : (info?.Time ?? "");
+        string restoreSummary = $"即将把电脑恢复到：\n• 类型：{kindText}\n• 时间：{timeText}\n• 编号：{id}\n\n" +
+            "将还原：Clash 配置文件、防火墙规则、IPv6 / 定位 / 地区 / 时区设置、关闭全部临时直连并移除定时更新任务。\n" +
+            "恢复期间网络会短暂中断，完成后建议重启一次电脑。\n\n确认立即执行恢复？";
         SetBusy(true);
         try
         {
-            int code = await LiveActions.Execute(2, id, "", ConfirmDialog, owner: owner, dock: dock);
-            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            int code = await LiveActions.Execute(2, id, "", _ => ConfirmDialog(restoreSummary), owner: owner, dock: dock);
+            MessageBox.Show(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code), "网络配置中心");
             LoadSnapshots();
         }
         catch (Exception error)
@@ -1458,10 +2023,33 @@ internal sealed class LiveWorkspace : Grid
         {
             manualUpdatePanel.Load(data.Root, false);
             scheduleUpdatePanel.Load(data.Root, true);
-            rulesLoaded = true;
-            bool hasPlan = File.Exists(Path.Combine(data.Root, "plan.json"));
+            hasPlan = File.Exists(Path.Combine(data.Root, "plan.json"));
+            var (cfg, registered, hasFile) = fixture
+                ? (Schedule.Load(data.Root), false, File.Exists(Path.Combine(data.Root, "ui-settings.json")))
+                : WindowsHost.ReadScheduleStatus();
+            if (registered)
+            {
+                scheduleActive = true;
+                ApplyBadgeStyle(schedBadge, schedBadgeText, $"已开启 · 每 {cfg.Days} 天 {cfg.Time}", "AccentSoft", "#E8F7F4", "InfoBorder", "#CCFBF1", "AccentText", "#0F5E56");
+            }
+            else if (cfg.Mode == "scheduled" && hasFile && HostProtocol.Live)
+            {
+                scheduleActive = true;
+                ApplyBadgeStyle(schedBadge, schedBadgeText, "待重新保存", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
+            }
+            else
+            {
+                scheduleActive = false;
+                ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F8FAFC", "CardBorder", "#E4EAF2", "TextMuted", "#64748B");
+            }
             updateNowBtn.IsEnabled = !busy && currentPending == null && hasPlan;
-            rulesNotice.Text = hasPlan ? "" : "完成「一键配置」后才可手动更新或设置定时规则更新。";
+            saveScheduleBtn.IsEnabled = !busy && currentPending == null && hasPlan;
+            disableScheduleBtn.IsEnabled = !busy && currentPending == null && hasPlan && scheduleActive;
+            rulesNotice.Text = !hasPlan
+                ? "完成「一键配置」后才可手动更新或设置定时规则更新。"
+                : (cfg.Mode == "scheduled" && hasFile && HostProtocol.Live && !registered
+                    ? "定时配置尚未注册到 Windows 计划任务，请点击「保存定时设置」重新启用。"
+                    : "");
         }
         catch
         {
@@ -1501,6 +2089,7 @@ internal sealed class LiveWorkspace : Grid
             var sched = scheduleUpdatePanel.Read();
             int code = await LiveActions.Execute(12, sched.Time, sched.Days.ToString(), ConfirmDialog, owner: owner, dock: dock);
             rulesNotice.Text = code == 0 ? $"已保存定时更新：每 {sched.Days} 天 {sched.Time}。" : LiveActions.Result(code);
+            if (code == 0) LoadRules();
         }
         catch { rulesNotice.Text = "请检查 1–365 天及 HH:MM 时间格式。"; }
         finally { SetBusy(false); await RefreshHomeAndPendingAsync(); }
@@ -1514,12 +2103,343 @@ internal sealed class LiveWorkspace : Grid
         {
             int code = await LiveActions.Execute(13, "", "", ConfirmDialog, owner: owner, dock: dock);
             rulesNotice.Text = code == 0 ? "已停用定时规则更新。" : LiveActions.Result(code);
+            if (code == 0) LoadRules();
         }
         catch { rulesNotice.Text = "无法停用定时任务，请核对事务记录。"; }
         finally { SetBusy(false); await RefreshHomeAndPendingAsync(); }
     }
 
-    // Logs & Diagnostics
+    void ImportLocalBundle()
+    {
+        if (fixture || busy) return;
+        setupForm.SelectImportTab();
+        setupForm.IsEnabled = true;
+        setupForm.BrowseLocalFile(owner);
+        UpdateApplyEnabled();
+    }
+
+    // Multi-device Sync & Share (in-page, passwordless)
+    void SetSyncButtons(bool enabled)
+    {
+        qrShareBtn.IsEnabled = enabled;
+        exportAndroidBtn.IsEnabled = enabled;
+        exportIosBtn.IsEnabled = enabled && syncSource?.Geo != null;
+        exportBundleBtn.IsEnabled = enabled;
+        findGistBtn.IsEnabled = enabled;
+        syncPublishBtn.IsEnabled = enabled;
+    }
+
+    void UpdateAuthHint()
+    {
+        if (fixture) return;
+        bool hasToken = new TokenVault(data.Root).Exists;
+        bool hasGh = WindowsHost.HasGhCli();
+        authHint.Text = hasToken
+            ? "当前已保存 GitHub Token（已在本机加密存储），上传 Gist 时优先使用。"
+            : hasGh
+                ? "检测到本机已安装 GitHub CLI（gh），可直接同步；也可在此填入 Token 替代。"
+                : "未检测到 GitHub CLI，可在此粘贴一个勾选了 gist 权限的 GitHub Token 来启用云端同步。";
+    }
+
+    async Task RefreshSyncAsync()
+    {
+        if (fixture) return;
+        syncLoaded = true;
+        SetSyncButtons(false);
+        syncLinksRow.Children.Clear();
+        bundleNotice.Text = "";
+        gistNotice.Text = "";
+        foundGists.Visibility = Visibility.Collapsed;
+        UpdateAuthHint();
+        try
+        {
+            syncClient ??= WindowsHost.Devices();
+            var preview = await Task.Run(syncClient.Preview);
+            if (!preview.Active) throw new InvalidDataException();
+            syncSource = preview;
+            syncBinding = syncClient.Get(preview.Scope);
+            SetSyncButtons(true);
+            syncNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+            syncNotice.Text = preview.Geo != null
+                ? "当前配置已就绪，可扫码导入手机、导出免密码配置包，或一步同步到 GitHub Gist。"
+                : "当前配置已就绪（缺少地理数据，仅支持 Android 导出与扫码）。";
+            if (syncBinding != null)
+            {
+                gistUrlBox.Text = syncBinding.Page;
+                syncAutoRules.IsChecked = syncBinding.Auto;
+                RenderSyncLinks(new GistLink(syncBinding.Page), syncBinding.Platforms);
+            }
+        }
+        catch
+        {
+            syncSource = null;
+            syncBinding = null;
+            syncNotice.Foreground = BrushOf("TextMuted", "#64748B");
+            syncNotice.Text = "完成「一键配置」后即可导出手机配置、配置包和同步 Gist。";
+        }
+    }
+
+    void RenderSyncLinks(GistLink link, string[] platforms)
+    {
+        syncLinksRow.Children.Clear();
+        void AddCopy(string label, string value)
+        {
+            var btn = new Button { Content = label, Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(12, 6, 12, 6) };
+            ApplyStyle(btn, "SecondaryButton");
+            btn.Click += (_, _) => { Clipboard.SetText(value); gistNotice.Foreground = BrushOf("AccentText", "#0F5E56"); gistNotice.Text = "已复制：" + label + "。"; };
+            syncLinksRow.Children.Add(btn);
+        }
+        foreach (var file in platforms)
+            AddCopy(file == GistLink.Android ? "复制 Android 订阅链接" : "复制 iPhone 订阅链接", link.Raw(file).AbsoluteUri);
+        AddCopy("复制 Windows 分享链接", link.Page);
+        var unbind = new Button { Content = "解除绑定", Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(12, 6, 12, 6) };
+        ApplyStyle(unbind, "DangerOutlineButton");
+        unbind.Click += async (_, _) =>
+        {
+            if (syncClient == null || syncSource == null || syncBinding == null) return;
+            if (!ConfirmDialog("解除本机与该 Gist 的绑定？远端文件不会删除。")) return;
+            try
+            {
+                await Task.Run(() => syncClient.Manage(syncSource, syncBinding, null));
+                gistUrlBox.Clear();
+                await RefreshSyncAsync();
+            }
+            catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "解除绑定失败，请刷新后重试。"; }
+        };
+        syncLinksRow.Children.Add(unbind);
+    }
+
+    async Task OpenQrShareAsync()
+    {
+        if (fixture || busy || syncSource == null) return;
+        var preview = syncSource;
+        try
+        {
+            string androidYaml = await Task.Run(() => Mobile.Export(preview.Input));
+            string? iosConf = null;
+            if (preview.Geo != null)
+            {
+                try { iosConf = await Task.Run(() => Iphone.Build(Mobile.Profile(preview.Input), preview.Geo, syncBinding?.Alias ?? "000000000000").Text); }
+                catch (InvalidDataException) { iosConf = null; }
+            }
+            new QrShareDialog(owner, androidYaml, iosConf, isIos => ExportMobileFileAsync(isIos ? GistLink.Ios : GistLink.Android)).ShowDialog();
+        }
+        catch { syncNotice.Text = "无法生成二维码，请刷新当前配置后重试。"; }
+    }
+
+    async Task ExportMobileFileAsync(string file)
+    {
+        if (fixture || busy || syncClient == null || syncSource == null) return;
+        try
+        {
+            var id = await Task.Run(() => syncClient.Export(syncSource, [file]));
+            string text = await Task.Run(() => syncClient.Read(id, file));
+            var dlg = new Microsoft.Win32.SaveFileDialog { FileName = file, OverwritePrompt = true };
+            if (dlg.ShowDialog(owner) == true)
+            {
+                File.WriteAllText(dlg.FileName, text);
+                syncNotice.Text = file == GistLink.Android ? "已导出 Android YAML（用 Clash Meta 导入）。" : "已导出 iPhone CONF（用 Shadowrocket 导入）。";
+            }
+        }
+        catch { syncNotice.Text = file == GistLink.Ios ? "当前配置不支持导出到 iPhone（请检查地理数据与前置组兼容性）。" : "导出失败，请刷新后重试。"; }
+    }
+
+    async Task ExportShareBundleAsync()
+    {
+        if (fixture || busy || syncSource == null) return;
+        try
+        {
+            var groups = bypass.Load().Groups;
+            string json = await Task.Run(() => ShareBundle.Export(syncSource.Input, groups));
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                FileName = "network-share.nmcfg",
+                Filter = "网络配置包|*.nmcfg|JSON 文件|*.json",
+                OverwritePrompt = true
+            };
+            if (dlg.ShowDialog(owner) == true)
+            {
+                File.WriteAllText(dlg.FileName, json);
+                bundleNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                bundleNotice.Text = $"已导出完整配置包（含 {groups.Length} 个临时直连分组，免密码）。";
+            }
+        }
+        catch { bundleNotice.Foreground = BrushOf("DangerText", "#B91C1C"); bundleNotice.Text = "导出配置包失败，请检查当前配置和直连分组格式。"; }
+    }
+
+    async Task FindGistsAsync()
+    {
+        if (fixture || busy || syncClient == null) return;
+        findGistBtn.IsEnabled = false;
+        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Text = "正在查找你账号下的 Secret Gist…";
+        try
+        {
+            var found = await syncClient.Find(default);
+            foundGists.ItemsSource = found.Select(x => x.Page).ToArray();
+            foundGists.Visibility = found.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            gistNotice.Text = found.Length > 0 ? $"找到 {found.Length} 个 Gist，请选择后点「一键更新并绑定」。" : "未找到包含移动配置的 Gist，留空地址可直接新建。";
+        }
+        catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "查找失败，请确认已登录 GitHub CLI 或已在下方填入有效的 GitHub Token。"; }
+        finally { findGistBtn.IsEnabled = syncSource != null; }
+    }
+
+    async Task PublishGistOneStepAsync()
+    {
+        if (fixture || busy || syncClient == null || syncSource == null) return;
+        SetSyncButtons(false);
+        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Text = "正在同步到 GitHub Gist…";
+        try
+        {
+            string rawUrl = gistUrlBox.Text.Trim();
+            GistLink? link = rawUrl.Length == 0 ? null : GistLink.Manual(rawUrl);
+            var preview = syncSource;
+            var files = new List<string> { GistLink.Android };
+            if (preview.Geo != null)
+            {
+                try { await Task.Run(() => Iphone.Build(Mobile.Profile(preview.Input), preview.Geo, "000000000000")); files.Add(GistLink.Ios); }
+                catch (InvalidDataException) { }
+            }
+            PrivateUpload? upload = null;
+            if (syncPlainDirect.IsChecked == true)
+            {
+                var groups = bypass.Load().Groups;
+                upload = await Task.Run(() => new PrivateUpload(groups, () => bypass.Load().Groups));
+            }
+            bool auto = syncAutoRules.IsChecked == true;
+            var result = await Task.Run(() => syncClient.Publish(preview, files.ToArray(), link, true, upload, autoSync: auto));
+            syncBinding = result;
+            gistUrlBox.Text = result.Page;
+            RenderSyncLinks(new GistLink(result.Page), result.Platforms);
+            gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+            gistNotice.Text = (link == null ? "已创建并绑定新 Gist" : "已更新并绑定原 Gist") +
+                (upload != null ? "（含免密码直连分组）" : "") +
+                (auto ? "，且已开启规则更新后自动同步。" : "。");
+        }
+        catch (InvalidDataException ex) { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = string.IsNullOrWhiteSpace(ex.Message) ? "同步失败：请检查 Gist 链接格式及 GitHub 认证。" : "同步失败：" + ex.Message; }
+        catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "同步失败，请确认网络可用且 GitHub CLI / Token 具有 gist 权限。"; }
+        finally { SetSyncButtons(syncSource != null); }
+    }
+
+    async Task ToggleAutoSyncAsync()
+    {
+        if (fixture || busy || syncBinding == null || syncClient == null || syncSource == null) return;
+        bool nextAuto = syncAutoRules.IsChecked == true;
+        syncAutoRules.IsEnabled = false;
+        try
+        {
+            var preview = syncSource;
+            var binding = syncBinding;
+            await Task.Run(() => syncClient.Manage(preview, binding, nextAuto));
+            syncBinding = syncClient.Get(preview.Scope);
+            gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+            gistNotice.Text = nextAuto ? "已开启：规则更新后自动同步手机订阅。" : "已关闭：规则更新后不再自动同步手机订阅。";
+        }
+        catch
+        {
+            syncAutoRules.IsChecked = !nextAuto;
+            gistNotice.Foreground = BrushOf("DangerText", "#B91C1C");
+            gistNotice.Text = "无法更新自动同步开关，请刷新当前状态后重试。";
+        }
+        finally { syncAutoRules.IsEnabled = true; }
+    }
+
+    void SaveGithubToken()
+    {
+        if (fixture) return;
+        string tok = tokenBox.Password;
+        tokenBox.Clear();
+        try
+        {
+            new TokenVault(data.Root).Remember(tok);
+            UpdateAuthHint();
+            gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+            gistNotice.Text = "已加密保存 GitHub Token 到本机。";
+        }
+        catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "Token 格式无效，请粘贴完整的 GitHub Personal Access Token。"; }
+    }
+
+    void ClearGithubToken()
+    {
+        if (fixture) return;
+        tokenBox.Clear();
+        new TokenVault(data.Root).Forget();
+        UpdateAuthHint();
+        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Text = "已清除本机保存的 GitHub Token。";
+    }
+
+    // Logs & Diagnostics (real local data)
+    IReadOnlySet<Guid> ProtectedRecordIds()
+    {
+        var keep = new HashSet<Guid>();
+        var drill = LiveActions.FindPendingDrill(data.Root);
+        if (drill != Guid.Empty) keep.Add(drill);
+        if (File.Exists(Path.Combine(data.Root, "verification.json")))
+        {
+            try { keep.Add(new Evidence(data.Root).Latest().Id); } catch { }
+        }
+        return keep;
+    }
+
+    async Task<LocalState> ReadRealLocalStateAsync()
+    {
+        LocalState state;
+        try { state = await readAcceptance(); }
+        catch
+        {
+            bool hasPlanFile = File.Exists(Path.Combine(data.Root, "plan.json"));
+            state = new LocalState(false, hasPlanFile, DateTimeOffset.UtcNow, null, "", false, [], new(), null, Stale: true);
+        }
+        var pendingTopics = new List<Topic>();
+        var p = LiveActions.InspectPending(data.Root);
+        if (p != null)
+        {
+            pendingTopics.Add(p.Index switch
+            {
+                9 => Topic.RulesRecovery,
+                10 => Topic.SettingsRecovery,
+                11 => Topic.Drill,
+                _ => Topic.Restore
+            });
+        }
+        return state with { Pending = pendingTopics.ToArray() };
+    }
+
+    static string FormatAuditSummary(AuditRun run)
+    {
+        string sourceLabel = run.Simulated ? "离线历史样例" : "本机网络验收";
+        var lines = new List<string>
+        {
+            run.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + "  ·  " + sourceLabel,
+            string.Join("   ", run.Reports.Select(r => NetworkManager.Core.Diagnostics.Lab.Label(r.Stage) + (r.Passed ? " ✓" : " ×")))
+        };
+        if (run.Failed is { } failure) lines.Add("未通过 · " + NetworkManager.Core.Diagnostics.Lab.Label(failure));
+        else if (run.Coverage() == Coverage.Connectivity) lines.Add("只检查了连通性，不代表完整网络验收。故障演练未测试。");
+        if (run.Reports.LastOrDefault(r => r.Network != null)?.Network is { } net)
+        {
+            static string Tool(ToolState? status) => status switch { ToolState.Missing => "未安装，未测", ToolState.Passed => "通过", null => "未测", _ => "失败" };
+            string dns = net.Check is "runtime" or "domestic" or "egress" ? "未测" : $"{net.DnsPassed}/6";
+            lines.Add($"DNS {dns}    UDP 尝试 {net.Attempts.Length} 次    Git {Tool(net.Git)}    npm {Tool(net.Npm)}");
+            if (net.GitAttempts?.Length > 1 || net.NpmAttempts?.Length > 1)
+                lines.Add($"Git 尝试 {net.GitAttempts?.Length} 次    npm 尝试 {net.NpmAttempts?.Length} 次");
+            if (!net.Passed) lines.Add("检查中止 · " + (net.Check switch
+            {
+                "runtime" => "运行配置",
+                "domestic" => "国内访问",
+                "egress" => "出口",
+                "dns" => "DNS 报文",
+                "fake_ip" => "Fake-IP",
+                "ipv6" => "IPv6",
+                "tools" => "工具",
+                "udp_egress" => "UDP 路由或地区",
+                _ => "未核实"
+            }));
+        }
+        return string.Join("\n", lines);
+    }
+
     void ResetCleanup()
     {
         pendingCleanup = Guid.Empty;
@@ -1551,29 +2471,56 @@ internal sealed class LiveWorkspace : Grid
                 _ => null
             };
             currentRecordKind = openLogKind = folder;
-            openLogDirBtn.IsEnabled = folder != null && Directory.Exists(diagnostics.Logs.Folder(folder.Value));
+            openLogPathOverride = null;
+            openLogDirBtn.IsEnabled = folder != null && Directory.Exists(liveLogs.Folder(folder.Value));
             if (folder != null && mode != 6)
             {
+                string crashSummary = "";
                 if (mode == 3)
                 {
-                    var latest = diagnostics.Logs.Recent(FolderKind.Jobs).FirstOrDefault();
-                    routineText.Text = latest == Guid.Empty ? "暂无常规任务日志。" : diagnostics.Logs.Read(FolderKind.Jobs, latest);
+                    var crashParts = new List<string>();
+                    foreach (var (file, label) in new[] { ("worker-failure.json", "后台工作进程"), ("deployment-failure.json", "配置发布"), ("broker-failure.json", "桌面通信") })
+                    {
+                        string path = Path.Combine(data.Root, file);
+                        if (!File.Exists(path)) continue;
+                        try
+                        {
+                            var content = File.ReadAllText(path);
+                            crashParts.Add($"【{label}异常 · {file}】\n{content}");
+                        }
+                        catch { crashParts.Add($"【{label}异常 · {file}】（无法读取）"); }
+                    }
+                    crashSummary = string.Join("\n\n", crashParts);
+                    var latest = liveLogs.Recent(FolderKind.Jobs).FirstOrDefault();
+                    string jobTail = latest == Guid.Empty ? "暂无常规任务日志。" : liveLogs.Read(FolderKind.Jobs, latest);
+                    routineText.Text = crashSummary.Length > 0 ? crashSummary + "\n\n--- 最近任务日志 ---\n" + jobTail : jobTail;
+                    if (!openLogDirBtn.IsEnabled && crashSummary.Length > 0 && Directory.Exists(data.Root))
+                    {
+                        openLogPathOverride = data.Root;
+                        openLogDirBtn.IsEnabled = true;
+                    }
                 }
-                logRecords = diagnostics.Logs.Recent(folder.Value).Take(mode == 5 ? 8 : 400).ToArray();
-                if (logRecords.Length == 0) { logText.Text = "暂无此类本机记录。"; return; }
+                logRecords = liveLogs.Recent(folder.Value).Take(mode == 5 ? 8 : 400).ToArray();
+                if (logRecords.Length == 0)
+                {
+                    logText.Text = crashSummary.Length > 0 ? crashSummary : "暂无此类本机记录。";
+                    return;
+                }
                 recordList.Visibility = Visibility.Visible;
                 recordList.ItemsSource = logRecords.Select((id, idx) => (idx == 0 ? "最新" : "记录 " + (idx + 1)) + "   ·   " + id.ToString("N")[..8]).ToArray();
                 recordList.SelectedIndex = 0;
                 return;
             }
+            if (mode == 0)
+            {
+                var state = await ReadRealLocalStateAsync();
+                string summary = string.Join("\n", Health.Summarize(state, DateTimeOffset.UtcNow).Select(r => r.Label + "    " + r.Title)) + "\n" + Health.Limit;
+                if (stamp == logGen) logText.Text = summary;
+                return;
+            }
             string text = await Task.Run(() =>
             {
-                if (mode == 0)
-                {
-                    var state = diagnostics.State();
-                    return string.Join("\n", Health.Summarize(state, DateTimeOffset.UtcNow).Select(r => r.Label + "    " + r.Title)) + "\n" + Health.Limit;
-                }
-                var stats = diagnostics.Storage.Inspect();
+                var stats = liveStorage.Inspect();
                 var m = stats.Performance;
                 if (mode == 6) return $"操作 {m.Operations}   样本 {m.Samples}   无效 {m.Invalid}   {(m.Limited ? "已截断" : "")}\n" +
                     string.Join("\n", m.Groups.Select(row => $"{row.Action} / {(row.Stage == "config.build" ? "生成候选" : row.Stage)}   平均 {row.Mean:F2} ms   P95 {row.P95:F2} ms   失败 {row.Failed}   取消 {row.Cancelled}"));
@@ -1596,15 +2543,15 @@ internal sealed class LiveWorkspace : Grid
             var kind = currentRecordKind.Value;
             if (kind == FolderKind.Audits)
             {
-                var scope = diagnostics.Logs.Scope(id);
+                var scope = liveLogs.Scope(id);
                 logText.Text = scope switch
                 {
                     Coverage.Legacy => "旧版记录，范围待核对，不代表完整网络验收。",
-                    Coverage.Partial => "部分阶段记录，不代表完整网络验收。\n" + diagnostics.Logs.Read(kind, id),
-                    _ => diagnostics.Summary(diagnostics.Logs.AuditRecord(id))
+                    Coverage.Partial => "部分阶段记录，不代表完整网络验收。\n" + liveLogs.Read(kind, id),
+                    _ => FormatAuditSummary(liveLogs.AuditRecord(id))
                 };
             }
-            else logText.Text = diagnostics.Logs.Read(kind, id);
+            else logText.Text = liveLogs.Read(kind, id);
             if (logText.Text == "") logText.Text = "缺少记录内容，待核实。";
         }
         catch { logText.Text = "记录不可核实。"; }
@@ -1616,7 +2563,7 @@ internal sealed class LiveWorkspace : Grid
         ResetCleanup();
         try
         {
-            var preview = await Task.Run(() => diagnostics.Storage.Preview(
+            var preview = await Task.Run(() => liveStorage.Preview(
                 new[] { Bucket.Performance, Bucket.Jobs, Bucket.Packages }[cleanType.SelectedIndex],
                 new[] { 7, 30, 90, 180 }[cleanAge.SelectedIndex]));
             pendingCleanup = preview.Token;
@@ -1635,7 +2582,7 @@ internal sealed class LiveWorkspace : Grid
         ResetCleanup();
         try
         {
-            var result = await Task.Run(() => diagnostics.Storage.Confirm(token));
+            var result = await Task.Run(() => liveStorage.Confirm(token));
             await ReadLogsAsync();
             logNote.Text = $"已删除 {result.Count} 个文件，释放 {result.Bytes:N0} 字节。" + (result.Incomplete ? "操作中断，请重新预览。" : "清理完成。");
         }
@@ -1647,21 +2594,30 @@ internal sealed class LiveWorkspace : Grid
         if (fixture || busy) return;
         try
         {
-            await Task.Run(() => diagnostics.Export());
+            var state = await ReadRealLocalStateAsync();
+            await Task.Run(() =>
+            {
+                var zip = Health.Package(state, DateTimeOffset.UtcNow);
+                var folder = Directory.CreateDirectory(liveLogs.Folder(FolderKind.Diagnostics)).FullName;
+                string file = Path.Combine(folder, "network-diagnostics.zip");
+                string tmp = file + ".tmp";
+                File.WriteAllBytes(tmp, zip);
+                File.Move(tmp, file, true);
+            });
             openLogKind = FolderKind.Diagnostics;
-            openLogDirBtn.IsEnabled = Directory.Exists(diagnostics.Logs.Folder(FolderKind.Diagnostics));
-            logNote.Text = "已生成脱敏诊断包 network-diagnostics.zip，未自动上传。";
+            openLogDirBtn.IsEnabled = Directory.Exists(liveLogs.Folder(FolderKind.Diagnostics));
+            logNote.Text = "已生成本机脱敏诊断包 network-diagnostics.zip，未自动上传。";
         }
         catch { logNote.Text = "诊断包生成失败，未上传。"; }
     }
 
     void OpenLogFolder()
     {
-        if (fixture || openLogKind == null) return;
+        if (fixture) return;
         try
         {
-            var path = diagnostics.Logs.Folder(openLogKind.Value);
-            if (Directory.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            var path = openLogPathOverride ?? (openLogKind != null ? liveLogs.Folder(openLogKind.Value) : null);
+            if (path != null && Directory.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch { logNote.Text = "无法打开该目录。"; }
     }
@@ -1677,7 +2633,7 @@ internal sealed class LiveWorkspace : Grid
         releaseStatus.Text = "正在检查软件更新…";
         try
         {
-            var value = await new Software(new Downloads(), Program.Version.Split('-')[0]).Check(default);
+            var value = await new Software(new Downloads(HostProtocol.Live ? WindowsHost.ReadMixedPort() : null), Program.Version.Split('-')[0]).Check(default);
             bool available = value.State == "available" &&
                 Regex.IsMatch(value.Tag, @"\Av?[0-9]+\.[0-9]+\.[0-9]+\z") &&
                 value.Url == "https://github.com/" + Software.Repository + "/releases/tag/" + value.Tag;
@@ -1776,7 +2732,7 @@ internal sealed class LiveWorkspace : Grid
         host.Show();
         try
         {
-            Require(ws.nav.Items.Count == 8, "nav count");
+            Require(ws.nav.Items.Count == 6, "nav count");
             Require(ws.nav.SelectedIndex == 0, "default setup page");
             for (int i = 0; i < Entries.Length; i++)
             {
@@ -1789,25 +2745,82 @@ internal sealed class LiveWorkspace : Grid
             }
             ws.nav.SelectedIndex = 0;
             await ws.RefreshHomeAndPendingAsync();
+            Require(ws.setupForm.SimplifiedUi, "simplified ui enabled");
+            Require(!ws.acceptanceView.ShowRefreshButton, "duplicate acceptance refresh hidden");
             Require(ws.stepperRow.Visibility == Visibility.Visible, "beginner stepper visible");
+            Require(ws.whatCard.Visibility == Visibility.Visible, "whatCard visible when unconfigured");
+            Require(ws.setupBody.Visibility == Visibility.Visible, "setup body visible when unconfigured");
             Require(ws.pendingBanner.Visibility == Visibility.Collapsed, "pending hidden");
+            Require(ws.manualRecoverExpander.Visibility == Visibility.Collapsed, "manual recovery hidden when clean");
 
             pending = new(9, new string('a', 32), "上次规则更新尚未完成", "请先恢复");
             await ws.RefreshHomeAndPendingAsync();
             Require(ws.pendingBanner.Visibility == Visibility.Visible, "pending shown");
+            Require(ws.manualRecoverExpander.Visibility == Visibility.Visible, "manual recovery shown when pending");
 
             pending = null;
             plan = new("Tokyo-01", "JP", DateTimeOffset.UtcNow);
             await ws.RefreshHomeAndPendingAsync();
             Require(ws.pendingBanner.Visibility == Visibility.Collapsed, "pending cleared");
             Require(ws.stepperRow.Visibility == Visibility.Collapsed, "stepper hidden when configured");
+            Require(ws.whatCard.Visibility == Visibility.Collapsed, "whatCard hidden when configured");
+            Require(ws.toggleSetupBtn.Visibility == Visibility.Visible, "toggleSetupBtn visible when configured");
+            Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapsed when configured");
+            ws.toggleSetupBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(ws.setupBody.Visibility == Visibility.Visible, "setupBody expands on toggle");
+            ws.toggleSetupBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapses on toggle");
             Require(ws.heroTitle.Text.Contains("Tokyo-01"), "configured node shown");
             Require(ws.moreOps.Visibility == Visibility.Visible, "moreOps visible when configured");
 
             ws.SetBusy(true);
             Require(ws.IsBusy && !ws.nav.IsEnabled, "busy locks nav");
+            Require(ws.dismissDockBtn.Visibility == Visibility.Collapsed, "dismiss hidden while busy");
             ws.SetBusy(false);
             Require(!ws.IsBusy && ws.nav.IsEnabled, "idle unlocks nav");
+            Require(ws.dismissDockBtn.Visibility == Visibility.Visible, "dismiss visible after busy");
+            ws.dismissDockBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(ws.dockCard.Visibility == Visibility.Collapsed, "dismiss hides dock");
+
+            // Verify schedule badge, snapshot button gating, and bypass retry cleanup visibility
+            ws.nav.SelectedIndex = 1;
+            host.UpdateLayout();
+            Require(ws.schedBadge.IsVisible && ws.schedBadgeText.Text == "未启用", "schedule status badge shows clear inactive text");
+            Require(ws.schedBadge.CornerRadius.TopLeft == 6 && ws.schedBadge.BorderThickness.Left == 1 &&
+                    ws.heroBadge.CornerRadius.TopLeft == 6 && ws.heroBadge.BorderThickness.Left == 1, "badges use unified rounded-rect theme style");
+            ws.LoadSnapshots();
+            Require(!ws.restoreSnapBtn.IsEnabled, "restore button disabled when empty snapshots");
+            ws.UpdateBypassDirtyUi();
+            Require(!ws.saveGroupsBtn.IsEnabled, "save bypass disabled when not dirty");
+            Require(!ws.disableAllBypassBtn.IsEnabled, "disable all bypass disabled when empty");
+            Require(ws.groupOn.Content.ToString() == "启用此分组", "bypass enable checkbox clear wording");
+            Require(ws.retryCleanupBtn.Visibility == Visibility.Collapsed, "retry cleanup hidden without pending file");
+            File.WriteAllText(Path.Combine(temp.Root, "direct-cleanup.json"), "{}");
+            ws.UpdateBypassDirtyUi();
+            Require(ws.retryCleanupBtn.Visibility == Visibility.Visible, "retry cleanup visible when pending file exists");
+            File.Delete(Path.Combine(temp.Root, "direct-cleanup.json"));
+
+            // Verify expanded InspectPending detection (upgrade-pending, restore-pending, guard-active)
+            var pendDir = new LocalStore(Path.Combine(temp.Root, "pend-check"));
+            File.WriteAllText(Path.Combine(pendDir.Root, "upgrade-pending.json"), "{\"Id\":\"" + Guid.NewGuid().ToString() + "\",\"Hash\":\"" + new string('a', 64) + "\"}");
+            Require(LiveActions.InspectPending(pendDir.Root)?.Index == 14, "upgrade pending detected");
+            File.Delete(Path.Combine(pendDir.Root, "upgrade-pending.json"));
+            File.WriteAllText(Path.Combine(pendDir.Root, "restore-pending.json"), "{\"snapshot\":\"" + Path.Combine(pendDir.Root, "snapshots", "20261221-215039").Replace("\\", "\\\\") + "\"}");
+            var rp = LiveActions.InspectPending(pendDir.Root);
+            Require(rp is { Index: 2, Target: "20261221-215039" }, "restore pending detected");
+            File.Delete(Path.Combine(pendDir.Root, "restore-pending.json"));
+            File.WriteAllText(Path.Combine(pendDir.Root, "guard-active.json"), "{}");
+            Require(LiveActions.InspectPending(pendDir.Root)?.Index == 0, "guard active detected");
+            File.Delete(Path.Combine(pendDir.Root, "guard-active.json"));
+
+            // Verify redesigned sync page controls render cleanly
+            ws.nav.SelectedIndex = 0;
+            ws.setupForm.VerifyUnifiedFirstHop((ok, label) => Require(ok, label));
+            ws.nav.SelectedIndex = 3;
+            host.UpdateLayout();
+            Require(ws.qrShareBtn.IsVisible && ws.exportBundleBtn.IsVisible && ws.syncPublishBtn.IsVisible, "sync page buttons visible");
+            ws.gistUrlBox.Text = "https://gist.github.com/fixture/123";
+            Require(ws.syncPublishBtn.Content.ToString()!.Contains("更新并绑定"), "sync button updates label");
         }
         finally { host.Close(); }
     }

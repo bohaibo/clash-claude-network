@@ -10,9 +10,9 @@ namespace NetworkManager;
 
 internal sealed class UpdatePanel : StackPanel
 {
-    readonly ComboBox frequency = new() { ItemsSource = new[] { "每天", "每 3 天", "每周", "每月", "每半年", "自定义天数" }, Width = 122 };
-    readonly TextBox days = new() { Width = 55, MaxLength = 3 };
-    readonly TextBox time = new() { Width = 75, MaxLength = 5 };
+    readonly ComboBox frequency = new() { ItemsSource = new[] { "每天", "每 3 天", "每周", "每月", "每半年", "自定义天数" }, Width = 140, Margin = new Thickness(0, 0, 18, 6) };
+    readonly TextBox days = new() { Width = 76, MaxLength = 3, Margin = new Thickness(0, 0, 0, 6) };
+    readonly TextBox time = new() { Width = 96, MaxLength = 5, Tag = "04:00", Margin = new Thickness(0, 0, 18, 6) };
     readonly CheckBox sync = new() { Content = "规则更新后同步已授权的设备", Margin = new Thickness(0, 8, 0, 4) };
     readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), LineHeight = 21, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)) };
     readonly WrapPanel fields = new() { Margin = new Thickness(0, 2, 0, 4) };
@@ -24,7 +24,7 @@ internal sealed class UpdatePanel : StackPanel
         void Field(string title, Control control)
         {
             AutomationProperties.SetName(control, title);
-            fields.Children.Add(new Label { Content = title, Target = control });
+            fields.Children.Add(new Label { Content = title, Target = control, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 6) });
             fields.Children.Add(control);
         }
         Field("更新时间", time);

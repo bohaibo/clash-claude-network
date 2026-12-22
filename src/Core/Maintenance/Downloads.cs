@@ -13,7 +13,7 @@ public sealed record GistLink
 {
     public string Page { get; }
     public string Id => Page.Split('/')[^1];
-    public const string Android = "android-clash-meta.yaml", Ios = "ios-shadowrocket.conf", Private = "windows-private-config.enc";
+    public const string Android = "android-clash-meta.yaml", Ios = "ios-shadowrocket.conf", Private = "windows-private-config.enc", Direct = "windows-direct-bypass.json";
     public override string ToString() => "[secret gist]";
     const string PathPattern = @"(?<path>[A-Za-z0-9-]{1,39}/(?:[a-f0-9]{32}|[a-f0-9]{20}|[0-9]{1,20}))";
     // Manual link conversion only. Downloads still require the exact expected file.
@@ -32,7 +32,7 @@ public sealed record GistLink
     }
     public Uri Raw(string name)
     {
-        Need(name is Android or Ios or Private);
+        Need(name is Android or Ios or Private or Direct);
         return new(Page.Replace("gist.github.com", "gist.githubusercontent.com") + "/raw/" + name);
     }
     public bool Allowed(Uri uri, string name)
@@ -54,7 +54,7 @@ public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? 
     };
     public Task<byte[]> Gist(GistLink link, string name, CancellationToken stop = default)
     {
-        Need(name is GistLink.Android or GistLink.Private);
+        Need(name is GistLink.Android or GistLink.Private or GistLink.Direct);
         return Read(link.Raw(name), u => link.Allowed(u, name), name == GistLink.Private ? PrivateSync.Limit : 4_000_000, 45, stop);
     }
     public Task<byte[]> Rules(Uri uri, CancellationToken stop)

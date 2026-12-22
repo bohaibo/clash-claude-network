@@ -7,7 +7,8 @@ namespace NetworkManager.Core.Integration;
 // The outer guard and the inner firewall transaction have distinct journals.
 // Only the active reconfiguration can run its restore and apply without prompting twice.
 internal sealed class OwnedReconfiguration(LocalStore store, SnapshotVault vault, ITarget client, IRestoreTarget restore,
-    Request selection, Func<Guid, CancellationToken, Task<bool>> watch, Func<Guid, Task> stopOwned, IRescue rescue, Func<ITarget>? refreshTarget = null) : IReconfigureWorker
+    Request selection, Func<Guid, CancellationToken, Task<bool>> watch, Func<Guid, Task> stopOwned, IRescue rescue, Func<ITarget>? refreshTarget = null,
+    Maintenance.Origin[]? origins = null) : IReconfigureWorker
 {
     Guid? active;
     public Outcome? Result { get; private set; }
@@ -46,7 +47,7 @@ internal sealed class OwnedReconfiguration(LocalStore store, SnapshotVault vault
         var input = Refresh(request.Subscription);
         var target = Topology.Resolve(input);
         Need(target.Node == request.Node && target.RegionHint == request.Region);
-        Result = await new Deployment(store, inner, refreshTarget?.Invoke() ?? client).Run(input, request.Subscription, true, stop);
+        Result = await new Deployment(store, inner, refreshTarget?.Invoke() ?? client).Run(input, request.Subscription, true, stop, origins);
         var saved = Files.Read(Files.Child(store.Root, "plan.json"));
         Need(saved.Str("subscription_uid") == request.Subscription &&
             Files.Names.Equals(saved.Str("snapshot"), vault.DirectoryOf(request.Snapshot)));

@@ -160,6 +160,44 @@ static partial class MaintenanceChecks
         Check(api.Writes.Skip(1).SequenceEqual([Ios, Ios]) && sync.Get("one")!.Alias == b.Alias, "N07 retry only failed");
         sync.Unbind("one");
         Check(sync.Get("one") == null && api.Files.Count == 2, "N05 local unbind");
+
+        // Plaintext direct-bypass sync, ShareBundle (.nmcfg), autoSync, and pure-C# QR code
+        PrivateGroup[] plainGroups = [new("home-lan", "内网直连", true, ["192.168.1.0/24"], ["+.example.invalid"], ["WeChat.exe"], "memo")];
+        string plainJson = PrivateSync.DumpPlain(plainGroups);
+        var parsedPlain = PrivateSync.ParsePlain(plainJson);
+        Check(parsedPlain.Length == 1 && parsedPlain[0].Name == "内网直连" && parsedPlain[0].Enabled, "Plain bypass roundtrip");
+        Check(PrivateSync.ParsePlain(PrivateSync.DumpPlain([])).Length == 0, "Plain bypass allows empty");
+        Reject(() => PrivateSync.ParsePlain("{\"version\":2,\"groups\":[]}"), "Plain bypass rejects bad version");
+
+        var plainApi = new Api();
+        var plainSync = new Sync(root, new Remote(plainApi), () => source);
+        var plainUpload = new PrivateUpload(plainGroups, () => plainGroups);
+        var autoBound = await plainSync.Publish(source, [Android], null, true, plainUpload, autoSync: true);
+        Check(autoBound.Auto && plainApi.Writes.Single() == Android + "," + GistLink.Direct, "One-step plain Gist publish with autoSync");
+        plainSync.Unbind("one");
+
+        var plainHttp = new Downloads(mock: _ => new Handler(r =>
+            r.RequestUri == link.Raw(Android) ? new(HttpStatusCode.OK) { Content = new StringContent(yaml) } :
+            r.RequestUri == link.Raw(GistLink.Direct) ? new(HttpStatusCode.OK) { Content = new StringContent(plainJson) } :
+            new(HttpStatusCode.NotFound)));
+        var plainFetched = await queue.Fetch(plainHttp, link, [], includePlainDirect: true);
+        Check(plainFetched.Added == 1 && plainFetched.Enabled == 1, "Plain Gist fetch merges direct groups without password");
+        queue.Consume(plainFetched.Token, [], (c, g, l) => Check(l == link && g.Single().Id == "home-lan", "Plain Gist consume"));
+
+        var noDirectHttp = new Downloads(mock: _ => new Handler(r =>
+            r.RequestUri == link.Raw(Android) ? new(HttpStatusCode.OK) { Content = new StringContent(yaml) } :
+            new(HttpStatusCode.NotFound)));
+        var missingDirect = await queue.Fetch(noDirectHttp, link, [], includePlainDirect: true);
+        Check(missingDirect.Added == 0 && missingDirect.Updated == 0, "Plain Gist tolerates missing direct file");
+        queue.Cancel(missingDirect.Token);
+
+        string bundle = ShareBundle.Export(Samples.Input(1), plainGroups);
+        var staged = queue.StageLocal(Encoding.UTF8.GetBytes(bundle), []);
+        Check(staged.Added == 1 && staged.Enabled == 1 && staged.Region != null, "ShareBundle StageLocal roundtrip");
+        queue.ConsumeOptional(staged.Token, [], (c, g, l) => Check(l == null && c.Imported != null && g.Single().Id == "home-lan", "ShareBundle consume with null link"));
+
+        var qr = QrCode.Encode("http://192.168.1.10:54321/0123456789abcdef/android-clash-meta.yaml");
+        Check(qr.GetLength(0) >= 21 && qr.GetLength(0) == qr.GetLength(1) && qr[0, 0] && qr[qr.GetLength(0) - 1, 0], "QR code encodes LAN URL with finder patterns");
     }
     static async Task Updates(string root)
     {

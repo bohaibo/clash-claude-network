@@ -38,7 +38,7 @@ public sealed record Schedule(string Mode = "scheduled", string Time = "13:00", 
 }
 
 public record Registration(string Sid, string Exe, string Arguments, string Start, int Days, bool Enabled = true,
-    bool Interactive = true, bool Limited = true, bool Daily = true, bool Single = true);
+    bool Interactive = true, bool Elevated = true, bool Daily = true, bool Single = true);
 public sealed record TaskBackup(string Xml, string Access)
 {
     public override string ToString() => "[task definition]";
@@ -58,7 +58,7 @@ public sealed class TaskSettings(string root, string sid, string exe, ITasks tas
 {
     const string Settings = "ui-settings.json", Args = "--scheduled-rules";
     readonly Journal journal = new(root);
-    bool Owned(Registration r) => r.Sid == sid && r.Exe == exe && r.Arguments == Args && r.Interactive && r.Limited && r.Daily && r.Single;
+    bool Owned(Registration r) => r.Sid == sid && r.Exe == exe && r.Arguments == Args && r.Interactive && r.Elevated && r.Daily && r.Single;
     public bool Matches(Schedule wanted)
     {
         var t = tasks.Read();
@@ -174,7 +174,7 @@ internal sealed class WindowsTasks : ITasks, ITaskArchive
         string user = d.Principal.UserId;
         string sid = user.StartsWith("S-1-") ? user : new NTAccount(user).Translate(typeof(SecurityIdentifier)).Value;
         return new(sid, a.Path, a.Arguments, t.StartBoundary, (int)t.DaysInterval, enabled,
-            d.Principal.LogonType == 3, d.Principal.RunLevel == 0);
+            d.Principal.LogonType == 3, d.Principal.RunLevel == 1);
     }
     public TaskBackup Capture(Registration expected)
     {
@@ -186,7 +186,7 @@ internal sealed class WindowsTasks : ITasks, ITaskArchive
     }
     public void Restore(Registration? expected, Registration original, TaskBackup backup)
     {
-        Need(original.Sid == WindowsIdentity.GetCurrent().User!.Value && original.Limited && original.Interactive);
+        Need(original.Sid == WindowsIdentity.GetCurrent().User!.Value && original.Elevated && original.Interactive);
         var definition = service.NewTask(0);
         definition.XmlText = backup.Xml;
         Need(Describe(definition, definition.Settings.Enabled) == original && Read() == expected && !Busy);
@@ -200,7 +200,7 @@ internal sealed class WindowsTasks : ITasks, ITaskArchive
         if (value == null) { if (expected != null) folder.DeleteTask(Name, 0); return; }
         Need(value.Sid == WindowsIdentity.GetCurrent().User!.Value);
         var d = service.NewTask(0);
-        d.Principal.UserId = value.Sid; d.Principal.LogonType = 3; d.Principal.RunLevel = 0;
+        d.Principal.UserId = value.Sid; d.Principal.LogonType = 3; d.Principal.RunLevel = 1;
         d.Settings.Enabled = value.Enabled; d.Settings.MultipleInstances = 2;
         d.Settings.StartWhenAvailable = true; d.Settings.ExecutionTimeLimit = "PT4M";
         d.Settings.DisallowStartIfOnBatteries = false; d.Settings.StopIfGoingOnBatteries = false;

@@ -36,7 +36,8 @@ internal interface ITarget : ICandidateCheck, IRescue
 
 internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget host)
 {
-    public async Task<Outcome> Run(Request request, string uid, bool reconfigure = false, CancellationToken stop = default)
+    public async Task<Outcome> Run(Request request, string uid, bool reconfigure = false, CancellationToken stop = default,
+        Maintenance.Origin[]? origins = null)
     {
         That(vault.IsReconfiguration==reconfigure);
         var op = Guid.NewGuid();
@@ -129,7 +130,27 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
                 var final = new ClientImage(host.Read());
                 That(final.Current == uid && final.Previous(uid) == candidate.Wrapper);
             });
-            vault.Publish(id, token, new JsonObject
+            var registeredUids = registry.AsArray().Select(x => x!.AsObject().Str("Uid")).ToHashSet(Files.Names);
+            var priorPlanPath = Files.Child(store.Root, "plan.json");
+            var priorPlan = Files.Exists(priorPlanPath) ? Files.Read(priorPlanPath) : null;
+            var ruleGenerators = new JsonObject();
+            var ruleOrigins = new JsonObject();
+            if (priorPlan != null)
+            {
+                foreach (var (key, value) in priorPlan.Obj("rule_generators"))
+                    if (key != uid && registeredUids.Contains(key) && value != null) ruleGenerators[key] = value.DeepClone();
+                foreach (var (key, value) in priorPlan.Obj("rule_origins"))
+                    if (key != uid && registeredUids.Contains(key) && value != null) ruleOrigins[key] = value.DeepClone();
+            }
+            ruleGenerators[uid] = Maintenance.RuleJob.Generator;
+            byte[]? appliedRulesBytes = null;
+            if (origins is { Length: > 0 })
+            {
+                That(origins.Length == 4 && origins.All(o => !string.IsNullOrWhiteSpace(o.Url) && !string.IsNullOrWhiteSpace(o.Sha256) && o.Count > 0));
+                ruleOrigins[uid] = System.Text.Json.JsonSerializer.SerializeToNode(origins)!;
+                appliedRulesBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(origins);
+            }
+            var stamp = new JsonObject
             {
                 ["configuration_id"] = op.ToString("N"),
                 ["configured_at"] = DateTimeOffset.UtcNow.ToString("O"),
@@ -137,6 +158,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
                 ["region"] = candidate.Profile.RegionHint,
                 ["subscription_uid"] = uid,
                 ["registered_profiles"] = registry,
+                ["rule_generators"] = ruleGenerators,
                 ["core_program"] = view.Core.Path,
                 ["core_sha256"] = view.Core.Hash,
                 ["input_sha256"] = candidate.Fingerprint,
@@ -147,7 +169,9 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
                 ["client_pid"] = view.Desktop?.Process.Pid,
                 ["client_birth"] = view.Desktop?.Process.Birth,
                 ["locally_verified"] = true
-            });
+            };
+            if (ruleOrigins.Count > 0) stamp["rule_origins"] = ruleOrigins;
+            vault.Publish(id, token, stamp, appliedRulesBytes);
             committed = true;
             guard = null;
             status = "本地确认通过";

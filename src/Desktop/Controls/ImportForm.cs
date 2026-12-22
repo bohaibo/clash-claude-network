@@ -15,27 +15,86 @@ internal sealed partial class SelectionForm
     readonly CheckBox switches = new() { Content = "恢复远端开关状态" };
     readonly Button fetch = new() { Content = "读取并校验配置" };
     readonly TextBlock importNote = new() { TextWrapping = TextWrapping.Wrap };
+    readonly StackPanel importSourceBar = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 2) };
+    readonly Button pickLocalBtn = new() { Content = "选择本地配置包 (.nmcfg / .yaml)", Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(14, 7, 14, 7) };
+    readonly Button switchGistBtn = new() { Content = "改用 Gist 链接", Padding = new Thickness(12, 7, 12, 7), Visibility = Visibility.Collapsed };
+    readonly TextBlock importGistHint = new()
+    {
+        Text = "或者在下方粘贴 GitHub Secret Gist 链接读取：",
+        FontSize = 12.5,
+        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x64, 0x74, 0x8B)),
+        Margin = new Thickness(0, 10, 0, 2)
+    };
+    bool localStaged;
     ImportQueue? queue;
     BypassService? local;
+    string? storeRoot;
     Downloads? downloader;
     ImportSummary? pending;
     bool loading;
     int generation;
+    internal bool AutoReadPlainDirect { get; set; }
     public bool Importing => loading;
     public void EnableImport(LocalStore data)
     {
         if (!HostProtocol.Live) throw new InvalidOperationException();
         queue = new ImportQueue(data.Root, TimeProvider.System);
+        storeRoot = data.Root;
         local = new BypassService(data.Root);
-        downloader = new Downloads();
+        downloader = new Downloads(WindowsHost.ReadMixedPort());
+    }
+    void InitImportBar()
+    {
+        if (Application.Current?.TryFindResource("SecondaryButton") is Style sec) switchGistBtn.Style = sec;
+        var row = new WrapPanel();
+        row.Children.Add(pickLocalBtn);
+        row.Children.Add(switchGistBtn);
+        importSourceBar.Children.Add(row);
+        importSourceBar.Children.Add(importGistHint);
+        pickLocalBtn.Click += (_, _) => BrowseLocalFile(Window.GetWindow(this));
+        switchGistBtn.Click += (_, _) => { DiscardImport(); UpdateImportModeVisibility(); };
+        Children.Add(importSourceBar);
+    }
+    void UpdateImportModeVisibility()
+    {
+        bool showImport = simplifiedUi && mode.SelectedIndex == 6;
+        importSourceBar.Visibility = showImport ? Visibility.Visible : Visibility.Collapsed;
+        pickLocalBtn.Content = localStaged ? "重新选择本地文件" : "选择本地配置包 (.nmcfg / .yaml)";
+        switchGistBtn.Visibility = showImport && localStaged ? Visibility.Visible : Visibility.Collapsed;
+        importGistHint.Visibility = showImport && !localStaged ? Visibility.Visible : Visibility.Collapsed;
+        if (!showImport || !rows.ContainsKey(gist)) return;
+        bool showGist = !localStaged;
+        bool showLegacy = showGist && legacyCryptoToggle.IsChecked == true;
+        rows[gist].Visibility = showGist ? Visibility.Visible : Visibility.Collapsed;
+        rows[fetch].Visibility = showGist ? Visibility.Visible : Visibility.Collapsed;
+        legacyCryptoToggle.Visibility = showGist ? Visibility.Visible : Visibility.Collapsed;
+        rows[privateKey].Visibility = showLegacy ? Visibility.Visible : Visibility.Collapsed;
+        rows[switches].Visibility = showLegacy ? Visibility.Visible : Visibility.Collapsed;
+        rows[importNote].Visibility = Visibility.Visible;
+        rows[name].Visibility = Visibility.Visible;
+        rows[region].Visibility = Visibility.Visible;
+    }
+    public bool BrowseLocalFile(Window? owner)
+    {
+        if (loading || queue == null || local == null) return false;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择配置包或 YAML 文件",
+            Filter = "配置包或 YAML|*.nmcfg;*.json;*.yaml;*.yml|所有文件|*.*"
+        };
+        bool picked = owner != null ? dialog.ShowDialog(owner) == true : dialog.ShowDialog() == true;
+        if (picked) StageLocalFile(dialog.FileName);
+        return picked;
     }
     public void DiscardImport()
     {
         generation++;
+        localStaged = false;
         var old = pending; pending = null;
         if (old != null) queue!.Cancel(old.Token);
         importNote.Text = "";
         fetch.IsEnabled = !loading && !string.IsNullOrWhiteSpace(gist.Text);
+        UpdateImportModeVisibility();
         Notify();
     }
     async Task Refetch()
@@ -62,13 +121,14 @@ internal sealed partial class SelectionForm
             DiscardImport();
             int start = generation;
             importNote.Text = "正在读取…";
-            var item = await Task.Run(() => queue.Fetch(downloader, new GistLink(url), local.Load().Groups, key, restore));
+            var item = await Task.Run(() => queue.Fetch(downloader, GistLink.Manual(url), local.Load().Groups, key, restore, includePlainDirect: AutoReadPlainDirect));
             if (start != generation) { queue.Cancel(item.Token); return; }
             pending = item;
             if (replacement == null) name.Text = item.Name;
             region.Text = item.Region ?? "";
-            importNote.Text = key == null ? "已校验，请核对节点和地区。" :
-                $"新增 {item.Added} 组，更新 {item.Updated} 组，启用 {item.Enabled} 组。配置完成后另行确认保存分组。";
+            importNote.Text = item.Added + item.Updated > 0
+                ? $"已校验，含新增 {item.Added} 组 / 更新 {item.Updated} 组直连分组（启用 {item.Enabled} 组）。配置完成后另行确认保存分组。"
+                : "已校验，请核对节点和地区。";
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         { importNote.Text = "读取失败，请核对链接、密码和导出文件。"; }
@@ -81,6 +141,33 @@ internal sealed partial class SelectionForm
         _ = Topology.Resolve(new Request(value, sources, new([], [], [], []), new()));
         return (replacement ?? Required(uid.Text), value);
     }
+    public void StageLocalFile(string path)
+    {
+        if (loading || queue == null || local == null) return;
+        mode.SelectedIndex = 6;
+        DiscardImport();
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length is <= 0 or > ShareBundle.Limit) throw new InvalidDataException();
+            byte[] bytes = File.ReadAllBytes(path);
+            var item = queue.StageLocal(bytes, local.Load().Groups, switches: true);
+            pending = item;
+            localStaged = true;
+            replacement = null;
+            name.Text = item.Name;
+            region.Text = item.Region ?? "";
+            importNote.Text = item.Added + item.Updated > 0
+                ? $"已读取本地配置包，含新增 {item.Added} 组 / 更新 {item.Updated} 组直连分组（启用 {item.Enabled} 组）。请核对节点与地区后点击开始一键配置。"
+                : "已读取本地配置包，请核对节点与地区后点击开始一键配置。";
+            UpdateImportModeVisibility();
+            Notify();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            importNote.Text = "无法读取该配置包，请确认文件是有效的 .nmcfg 或 android-clash-meta.yaml。";
+        }
+    }
     public async Task FinishImport(Window owner, string id)
     {
         if (pending == null) return;
@@ -88,16 +175,27 @@ internal sealed partial class SelectionForm
         pending = null;
         var before = local!.Load();
         PrivateGroup[]? edits = null;
-        queue!.Consume(summary.Token, before.Groups, (_, groups, link) =>
+        queue!.ConsumeOptional(summary.Token, before.Groups, (_, groups, link) =>
         {
-            WindowsHost.RecordImport(id, link);
+            if (link != null) WindowsHost.RecordImport(id, link);
             if (summary.Added + summary.Updated > 0) edits = groups;
         });
         if (edits != null && MessageBox.Show(owner, $"已完成导入。另保存 {edits.Length} 个直连分组并更新托管规则？其中 {summary.Enabled} 个启用。", "直连分组",
             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
         {
-            var result = await Task.Run(() => WindowsHost.Groups().Save(before.Revision, edits));
-            if (result.Cleanup is { Complete: false }) MessageBox.Show(owner, "已保存分组，连接清理或 DNS 刷新未确认。");
+            bool configured = storeRoot != null && File.Exists(Path.Combine(storeRoot, "plan.json"));
+            if (configured)
+            {
+                var req = new HostMessage(HostMode.Bypass, NetworkManager.Core.Recovery.Identity.Current(), SourceRevision: before.Revision, Groups: edits);
+                var (_, code) = await Task.Run(() => Broker.Send(req, default));
+                if (code == 14) MessageBox.Show(owner, "已保存分组，部分连接清理或 DNS 刷新未确认。");
+                else if (code != 0) MessageBox.Show(owner, "直连分组保存未完成，请打开「临时直连」页重试。");
+            }
+            else
+            {
+                var result = await Task.Run(() => local.Save(before.Revision, edits));
+                if (result.Cleanup is { Complete: false }) MessageBox.Show(owner, "已保存分组，连接清理或 DNS 刷新未确认。");
+            }
         }
     }
 }

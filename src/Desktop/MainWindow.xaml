@@ -81,7 +81,7 @@
        <StackPanel>
         <TextBlock x:Name="BuildHeading" Text="离线演示预览版  ·  不修改本机网络" Foreground="#0F5E56" FontWeight="SemiBold" FontSize="13"/>
         <TextBlock Text="程序环境自检与演示" FontSize="25" FontWeight="Bold" Foreground="#0F172A" Margin="0,10,0,8"/>
-        <TextBlock Text="当前运行的是离线预览版，仅用于体验界面与运行离线演练，不读取订阅也不修改系统。&#10;如需真实配置你的电脑，请下载正式本机版压缩包。" Foreground="#475569" TextWrapping="Wrap" LineHeight="22"/>
+        <TextBlock Text="当前运行的是离线预览版，仅用于体验界面与运行离线演练，不读取订阅也不修改系统。&#10;如需真实配置你的电脑，请下载正式版压缩包。" Foreground="#475569" TextWrapping="Wrap" LineHeight="22"/>
         <Button x:Name="RunCheck" Content="开始自检" Click="CheckNow" HorizontalAlignment="Left" Margin="0,18,0,0"/>
        </StackPanel>
        <Viewbox Grid.Column="1" MaxHeight="168" Margin="8,0,0,0">

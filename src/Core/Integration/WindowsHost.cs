@@ -38,7 +38,7 @@ public static class WindowsHost
     {
         Need(HostProtocol.Live);
         using var user = WindowsIdentity.GetCurrent();
-        Need(!new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
+        Need(new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
         var store = new LocalStore(AppContext.BaseDirectory);
         using var held = Lock(store.Root);
         var settings = new TaskSettings(store.Root, user.User!.Value, Environment.ProcessPath!, new WindowsTasks());
@@ -101,9 +101,38 @@ public static class WindowsHost
         var plan = Files.Read(path);
         Need(plan["locally_verified"]?.GetValue<bool>() == true);
         var applied = DateTimeOffset.ParseExact(plan.Str("configured_at"), "O", System.Globalization.CultureInfo.InvariantCulture);
-        var revision = WindowsAudit.CurrentRevision(root, WindowsClient.DefaultRoot);
+        var clientRoot = WindowsClient.DefaultRoot;
+        var revision = WindowsAudit.CurrentRevision(root, clientRoot);
         var last = Files.Exists(Files.Child(root, "verification.json")) ? new Evidence(root).Latest() : null;
-        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], new(), last);
+        var facts = new Dictionary<Topic, bool?>();
+        static bool? TryFact(Func<bool?> read) { try { return read(); } catch { return null; } }
+        facts[Topic.Baseline] = TryFact(() => new SnapshotVault(new LocalStore(AppContext.BaseDirectory), OwnerOf(clientRoot)).Default() != null);
+        facts[Topic.Bypass] = TryFact(() => !new BypassService(root).Load().Groups.Any(g => g.Enabled));
+        facts[Topic.Geo] = TryFact(() =>
+        {
+            var gs = new FileInfo(Files.Child(clientRoot, "geosite.dat"));
+            var gi = new FileInfo(Files.Child(clientRoot, "geoip.dat"));
+            return gs.Exists && gs.Length > 0 && gi.Exists && gi.Length > 0;
+        });
+        facts[Topic.Service] = TryFact(() => CoreService.Running);
+        facts[Topic.WebRtc] = TryFact(() => Health.All(BrowserRecords().Select(r => (bool?)r.Policy).ToArray()));
+        facts[Topic.Updates] = TryFact(() => RuleJob.Last(root) is { } u
+            ? (u.Ticket == null && !u.SyncFailed && u.State is "已发布" or "无变化" or "仅流量")
+            : (bool?)null);
+        try
+        {
+            var yamlPath = Files.Child(clientRoot, "clash-verge.yaml");
+            if (File.Exists(yamlPath))
+            {
+                var cfg = YamlCodec.Load(Files.Text(File.ReadAllBytes(yamlPath)));
+                facts[Topic.Node] = ApplyImpact.FixedNode(cfg) == plan.Str("node");
+                facts[Topic.Tun] = cfg.Obj("tun")["enable"]?.GetValue<bool>() == true &&
+                                   cfg.Obj("tun")["strict-route"]?.GetValue<bool>() == true;
+                facts[Topic.Routing] = cfg.Str("mode") == "rule" && cfg["ipv6"]?.GetValue<bool>() == false;
+            }
+        }
+        catch { }
+        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], facts, last);
     }
     public static void RecordImport(string uid, GistLink link)
     {
@@ -116,6 +145,7 @@ public static class WindowsHost
         Need(links.Any(l => l.Uid == uid && l.Choice.Imported != null));
         new ImportSources(root).Record(uid, link, links.Select(l => l.Uid).ToHashSet());
     }
+    public static bool HasGhCli() => File.Exists(Tool(@"GitHub CLI\gh.exe"));
     public static Sync Devices()
     {
         Need(HostProtocol.Live);
@@ -124,12 +154,43 @@ public static class WindowsHost
         {
             new Journal(store.Root).Available();
             var plan = Files.Read(Files.Child(store.Root, "plan.json"));
-            Need(CoreService.Running && plan["locally_verified"]?.GetValue<bool>() == true);
+            Need(plan["locally_verified"]?.GetValue<bool>() == true);
             string root = WindowsClient.DefaultRoot;
             var client = new ReadOnlyRuleFiles(root, () => ProfileRegistry.Load(store.Root, new()));
             return Device(root, new RuleFiles(store.Root, client));
         }
-        return new Sync(store.Root, new Remote(new GithubCli(Tool(@"GitHub CLI\gh.exe"))), Current);
+        return new Sync(store.Root, new Remote(new AutoGistApi(Tool(@"GitHub CLI\gh.exe"), () => new TokenVault(store.Root).RecallOrNull(), ReadMixedPort)), Current);
+    }
+    public static (Schedule Config, bool Registered, bool HasFile) ReadScheduleStatus()
+    {
+        var store = new LocalStore(AppContext.BaseDirectory);
+        bool hasFile = Files.Exists(Files.Child(store.Root, "ui-settings.json"));
+        var cfg = Schedule.Load(store.Root);
+        bool registered = false;
+        if (HostProtocol.Live && cfg.Mode == "scheduled")
+        {
+            try
+            {
+                using var user = WindowsIdentity.GetCurrent();
+                registered = new TaskSettings(store.Root, user.User!.Value, Environment.ProcessPath!, new WindowsTasks()).Matches(cfg);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { registered = false; }
+        }
+        return (cfg, registered, hasFile);
+    }
+    public static int? ReadMixedPort()
+    {
+        try
+        {
+            string path = Files.Child(WindowsClient.DefaultRoot, "clash-verge.yaml");
+            if (!File.Exists(path)) return null;
+            var doc = YamlCodec.Load(Files.Text(File.ReadAllBytes(path)));
+            return doc["mixed-port"] is System.Text.Json.Nodes.JsonValue value &&
+                   value.TryGetValue<int>(out var port) && port is > 0 and <= 65535
+                ? port
+                : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
     // Read-only binding inventory. Inaccessible or empty output is never evidence of disabled IPv6.
     static bool? ReadBindings()
@@ -219,12 +280,18 @@ public static class WindowsHost
         using var held = Lock(store.Root);
         new SnapshotVault(store, OwnerOf(WindowsClient.DefaultRoot)).Delete(id, confirmation);
     }
+    sealed class ReadOnlyRestoreTarget(string root) : IRestoreTarget
+    {
+        public IReadOnlyDictionary<string, byte[]> ReadClient() => WindowsClient.ReadFiles(root);
+        public bool Perform(Step step, Verified point, string? name, byte[]? payload) => throw new NotSupportedException();
+        public bool ValidateRoute(string node) => throw new NotSupportedException();
+    }
     public static string ReviewRestore(string snapshot)
     {
         Need(HostProtocol.Live);
         var store = new LocalStore(AppContext.BaseDirectory);
-        var view = Client();
-        var owner = OwnerOf(view.Root);
+        string clientRoot = WindowsClient.DefaultRoot;
+        var owner = OwnerOf(clientRoot);
         var pending = Files.Child(store.Root, "restore-pending.json");
         var vault = new SnapshotVault(store, owner);
         if (Files.Exists(pending))
@@ -233,8 +300,7 @@ public static class WindowsHost
             Need(state.Str("snapshot") == vault.DirectoryOf(snapshot));
             return state.Str("checkpoint");
         }
-        var settings = new TaskSettings(store.Root, owner.Sid, Environment.ProcessPath!, new WindowsTasks());
-        return vault.Inspect(snapshot, Restore(store, view, settings)).Approval;
+        return vault.Inspect(snapshot, new ReadOnlyRestoreTarget(clientRoot)).Approval;
     }
 
     public static async Task<int> Run(HostMessage msg, Func<Task> ready,
@@ -252,7 +318,7 @@ public static class WindowsHost
             var wanted = Schedule.Load(root);
             if (wanted.Mode != "scheduled" || !settings.Matches(wanted)) return 2;
         }
-        if (msg.Mode == HostMode.Operation) await ready();
+        if (msg.Mode is HostMode.Operation or HostMode.Bypass or HostMode.BypassCleanup or HostMode.Schedule) await ready();
         if (msg.Action?.Action == Operation.RecoverSettings)
         {
             using var locked = Lock(root);
@@ -262,8 +328,25 @@ public static class WindowsHost
             settings.Recover(taskId);
             return 0;
         }
+        if (msg.Mode == HostMode.Schedule)
+        {
+            using var held = Lock(root);
+            if (msg.Schedule!.Checked().Mode == "manual") settings.Disable();
+            else settings.Save(msg.Schedule);
+            return 0;
+        }
         var view = Client();
         Need(view.Running && view.Admin == msg.NeedsAdmin());
+        if (msg.Mode == HostMode.Bypass)
+        {
+            var saved = await ManagedTarget(store, view).Bypass(() => new()).Save(msg.SourceRevision!, msg.Groups!);
+            return saved.Cleanup is { Complete: false } ? 14 : 0;
+        }
+        if (msg.Mode == HostMode.BypassCleanup)
+        {
+            var report = await ManagedTarget(store, view).Bypass(() => new()).RetryCleanup(msg.SourceRevision!);
+            return report.Complete ? 0 : 14;
+        }
         var plan = Files.Child(root, "plan.json");
         bool usePlan = msg.Action?.Action is Operation.Reconfigure or Operation.Supplement or Operation.Verify or Operation.Audit or Operation.UpdateRules || msg.Mode == HostMode.Scheduled;
         string region = usePlan ? Files.Read(plan).Str("region") : "SG";
@@ -289,7 +372,7 @@ public static class WindowsHost
             var rules = await Bundle.Fetch(http.Rules, default);
             var request = probe with { Rules = rules.Lists };
             region = Topology.Resolve(request).RegionHint;
-            args = new(request, uid);
+            args = new(request, uid, Origins: rules.Sources);
         }
         var target = new WindowsTarget(store, view, region, (_, _) => throw new InvalidOperationException(),
             _ => throw new InvalidOperationException());
@@ -301,7 +384,7 @@ public static class WindowsHost
             return inventory.Profiles.Single(p => p.Id == inventory.Active);
         }
         DeviceSource Current() => Device(view.Root, files);
-        var sync = new Sync(root, new Remote(new GithubCli(Tool(@"GitHub CLI\gh.exe"))), Current);
+        var sync = new Sync(root, new Remote(new AutoGistApi(Tool(@"GitHub CLI\gh.exe"), () => new TokenVault(root).RecallOrNull(), ReadMixedPort)), Current);
         if (msg.Mode == HostMode.Scheduled)
         {
             using var held = Lock(root);
@@ -352,7 +435,8 @@ public static class WindowsHost
             var active = Active();
             selected = active.Request;
             var saved = Files.Read(plan);
-            args = new(Reconfigure: new(vault.Value.Default()!, saved.Str("node"), active.Id, region, saved.Str("configuration_id")));
+            var selectedOrigins = active.Previous.Sources.Length > 0 ? active.Previous.Sources : null;
+            args = new(Reconfigure: new(vault.Value.Default()!, saved.Str("node"), active.Id, region, saved.Str("configuration_id")), Origins: selectedOrigins);
         }
         var ports = new WorkerDependencies(
             async (id, ct) => Need((await launch(HostMode.Firewall, id, ct)).Alive()),

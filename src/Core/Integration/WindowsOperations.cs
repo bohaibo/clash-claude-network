@@ -30,32 +30,41 @@ internal sealed class WindowsOperations(LocalStore store, Owner owner, Environme
         var vault = new Lazy<SnapshotVault>(() => new SnapshotVault(store, owner));
         WindowsTarget target = null!;
         WindowsRuleFiles client = null!;
+        var tempProbeDirs = new List<string>();
         target = new WindowsTarget(store, view, region, dependencies.StartFirewallWatch, Accept);
         var settings = new TaskSettings(store.Root, owner.Sid, Environment.ProcessPath!, new WindowsTasks());
         client = new WindowsRuleFiles(target, () => ProfileRegistry.Load(store.Root, dependencies.Cache()));
         var maintenance = new MaintenanceWorker(store.Root, settings, client, dependencies.Http, dependencies.Devices);
         var restore = new WindowsRestore(store, view, settings.RemoveForRestore, dependencies.Restart);
-        (Audit? Check, DrillStore? Guard) audit = default;
-        if (request.Action is Operation.Verify or Operation.Audit or Operation.RecoverDrill) audit = Acceptance(stop);
-        if (supervise != null)
+        try
         {
-            Need(request.Action == Operation.RecoverDrill);
-            return new(await supervise(audit.Guard!));
+            (Audit? Check, DrillStore? Guard) audit = default;
+            if (request.Action is Operation.Verify or Operation.Audit or Operation.RecoverDrill) audit = Acceptance(stop);
+            if (supervise != null)
+            {
+                Need(request.Action == Operation.RecoverDrill);
+                return new(await supervise(audit.Guard!));
+            }
+            IReconfigureWorker? reconfigure = null;
+            if (request.Action == Operation.Reconfigure)
+            {
+                Need(args.Reconfigure != null && args.Reconfigure.Region == region);
+                reconfigure = new OwnedReconfiguration(store, vault.Value, target, restore, dependencies.ResolveSelection(args.Reconfigure!),
+                    dependencies.StartReconfigureWatch, dependencies.StopOwned, dependencies.Rescue, () =>
+                    {
+                        var current = target.Observe();
+                        Need(current.Running && current.Admin == view.Admin && current.Pipe == view.Pipe && current.Core.SameImage(view.Core));
+                        return new WindowsTarget(store, current, region, dependencies.StartFirewallWatch, Accept);
+                    }, args.Origins);
+            }
+            var operations = new Operations(store, vault, new(target, restore, reconfigure, audit.Check, audit.Guard, maintenance, settings), role);
+            return await operations.Run(request, args, stop);
         }
-        IReconfigureWorker? reconfigure = null;
-        if (request.Action == Operation.Reconfigure)
+        finally
         {
-            Need(args.Reconfigure != null && args.Reconfigure.Region == region);
-            reconfigure = new OwnedReconfiguration(store, vault.Value, target, restore, dependencies.ResolveSelection(args.Reconfigure!),
-                dependencies.StartReconfigureWatch, dependencies.StopOwned, dependencies.Rescue, () =>
-                {
-                    var current = target.Observe();
-                    Need(current.Running && current.Admin == view.Admin && current.Pipe == view.Pipe && current.Core.SameImage(view.Core));
-                    return new WindowsTarget(store, current, region, dependencies.StartFirewallWatch, Accept);
-                });
+            foreach (var d in tempProbeDirs)
+                try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch { }
         }
-        var operations = new Operations(store, vault, new(target, restore, reconfigure, audit.Check, audit.Guard, maintenance, settings), role);
-        return await operations.Run(request, args, stop);
 
         Task<bool?> Accept(CancellationToken token) => Acceptance(token).Check.AfterApply(token);
         (Audit Check, DrillStore Guard) Acceptance(CancellationToken token)
@@ -88,6 +97,7 @@ internal sealed class WindowsOperations(LocalStore store, Owner owner, Environme
                 return new(new WindowsChannel(now.Pipe, now.Core.Process), plan.Candidate.Document.Str("secret"));
             }
             var dir = Directory.CreateDirectory(Files.Child(store.Root, "probe-" + Guid.NewGuid().ToString("N"))).FullName;
+            tempProbeDirs.Add(dir);
             var wire = new WindowsProbes(Connect, Current, dir, dependencies.Git, dependencies.Node, dependencies.NpmScript, token);
             var host = new WindowsAudit(store, snapshot, active, plan, wire, auditSupervisor, Connect, token);
             if (request.Action == Operation.RecoverDrill) host.Attach(Guid.ParseExact(request.Target!, "N"), supervise != null);

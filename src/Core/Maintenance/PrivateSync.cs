@@ -52,15 +52,37 @@ public static class PrivateSync
             Slot.Release();
         }
     }
-    static void Validate(PrivateGroup[] groups)
+    static void Validate(PrivateGroup[] groups, bool allowEmpty = false)
     {
-        Need(groups.Length is > 0 and <= 30);
+        Need((allowEmpty ? groups.Length is >= 0 and <= 30 : groups.Length is > 0 and <= 30));
         foreach (var g in groups)
         {
             Need(Clean(g.Name, 60) && g.Note.Length <= 240 && !g.Note.Any(c => char.IsControl(c) && c != '\n'));
             Need(Networks.Temporary([g.Rule with { Enabled = true }]) != null);
         }
-        Networks.Temporary(groups.Select(g => g.Rule).ToArray());
+        if (groups.Length > 0) Networks.Temporary(groups.Select(g => g.Rule).ToArray());
+    }
+    public static string DumpPlain(PrivateGroup[] groups)
+    {
+        Validate(groups, allowEmpty: true);
+        var json = JsonSerializer.Serialize(new
+        {
+            version = 1,
+            groups = groups.Select(g =>
+                new { id = g.Id, name = g.Name, enabled = g.Enabled, ips = g.Ips, domains = g.Domains, processes = g.Processes, note = g.Note })
+        }, new JsonSerializerOptions { WriteIndented = true });
+        Need(Encoding.UTF8.GetByteCount(json) <= Limit);
+        return json;
+    }
+    public static PrivateGroup[] ParsePlain(string json)
+    {
+        Need(json.Length is > 0 and <= Limit);
+        var doc = Files.Json(Encoding.UTF8.GetBytes(json));
+        Need(doc["version"]?.GetValue<int>() == 1);
+        var groups = doc.Rows("groups").Select(g => new PrivateGroup(g.Str("id"), g.Str("name"), g["enabled"]!.GetValue<bool>(),
+            g.Strings("ips"), g.Strings("domains"), g.Strings("processes"), g.Str("note"))).ToArray();
+        Validate(groups, allowEmpty: true);
+        return groups;
     }
     public static string Seal(PrivateGroup[] groups, string password, string confirmation)
     {
@@ -128,14 +150,25 @@ public sealed class PasswordVault(string root, string binding, bool upload)
     public void Forget() => File.Delete(PathName);
 }
 
-// Produce encrypted content from the approved local revision, never arbitrary text.
+// Produce encrypted or plaintext content from the approved local revision, never arbitrary text.
 public sealed class PrivateUpload
 {
     readonly string revision, encoded;
     readonly Func<PrivateGroup[]> current;
+    internal string FileName { get; }
+    public PrivateUpload(PrivateGroup[] preview, Func<PrivateGroup[]> current)
+    {
+        this.current = current;
+        FileName = GistLink.Direct;
+        revision = Digest(preview);
+        Need(revision == Digest(current()));
+        encoded = PrivateSync.DumpPlain(preview);
+        Need(revision == Digest(preview));
+    }
     public PrivateUpload(PrivateGroup[] preview, Func<PrivateGroup[]> current, string password, string confirmation)
     {
         this.current = current;
+        FileName = GistLink.Private;
         revision = Digest(preview);
         Need(revision == Digest(current()));
         encoded = PrivateSync.Seal(preview, password, confirmation);
@@ -145,5 +178,35 @@ public sealed class PrivateUpload
     {
         Need(revision == Digest(current()), "本机直连分组已变化");
         return encoded;
+    }
+}
+
+public sealed class TokenVault(string root)
+{
+    static readonly byte[] Context = Encoding.UTF8.GetBytes("NetworkManager/5/github-token");
+    string PathName => Files.Child(root, "github-token.dpapi");
+    public bool Exists => Files.Exists(PathName);
+    public void Remember(string token)
+    {
+        string trimmed = token.Trim();
+        Need(trimmed.Length is >= 20 and <= 400 && trimmed.All(c => !char.IsControl(c) && !char.IsWhiteSpace(c)), "Token 格式无效");
+        var bytes = Encoding.UTF8.GetBytes(trimmed);
+        try { Files.Atomic(PathName, ProtectedData.Protect(bytes, Context, DataProtectionScope.CurrentUser)); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+    public string? RecallOrNull()
+    {
+        try
+        {
+            if (!Files.Exists(PathName)) return null;
+            var bytes = ProtectedData.Unprotect(File.ReadAllBytes(PathName), Context, DataProtectionScope.CurrentUser);
+            try { string value = Encoding.UTF8.GetString(bytes).Trim(); return value.Length == 0 ? null : value; }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        catch { return null; }
+    }
+    public void Forget()
+    {
+        if (Files.Exists(PathName)) File.Delete(PathName);
     }
 }

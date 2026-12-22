@@ -12,6 +12,8 @@ internal sealed class SnapshotPicker : StackPanel
     readonly ListBox list = new() { MaxHeight = 200, Margin = new Thickness(0, 0, 0, 10) };
     readonly Button remove = new() { Content = "删除所选快照", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left };
     SnapshotInfo? Selected => (list.SelectedItem as ListBoxItem)?.Tag as SnapshotInfo;
+    internal SnapshotInfo? SelectedSnapshot => Selected;
+    internal event Action? SelectionChanged;
     public string RestoreId => Selected is { Valid: true } item ? item.Id : throw new InvalidDataException();
 
     public SnapshotPicker(Func<IReadOnlyList<SnapshotInfo>> read, Action<string, string> delete, Func<string, bool> confirm)
@@ -20,17 +22,24 @@ internal sealed class SnapshotPicker : StackPanel
         AutomationProperties.SetName(list, "可用快照");
         Children.Add(list);
         Children.Add(remove);
-        list.SelectionChanged += (_, _) => remove.IsEnabled = Selected is { Valid: true, Protected: false, Default: false };
+        list.SelectionChanged += (_, _) =>
+        {
+            remove.IsEnabled = Selected is { Valid: true, Protected: false, Default: false };
+            SelectionChanged?.Invoke();
+        };
         void Refresh()
         {
             list.Items.Clear();
             foreach (var item in read())
             {
-                string status = !item.Valid ? "无法验证" : item.Default ? "首次恢复点" : item.Protected ? "使用中" : item.Kind;
-                var row = new ListBoxItem { Tag = item, Content = $"{status}  {item.Time}  {item.Id}", IsEnabled = item.Valid };
+                string kindLabel = item.Kind == "auto" ? "自动快照" : item.Kind == "manual" ? "手动快照" : item.Kind;
+                string status = !item.Valid ? "无法验证" : item.Default ? "首次恢复点（受保护）" : item.Protected ? "当前使用中" : kindLabel;
+                string displayTime = DateTimeOffset.TryParse(item.Time, out var dt) ? dt.LocalDateTime.ToString("yyyy-MM-dd HH:mm") : item.Time;
+                var row = new ListBoxItem { Tag = item, Content = $"{status}  ·  {displayTime}  （{item.Id}）", IsEnabled = item.Valid };
                 list.Items.Add(row);
                 if (item.Default && item.Valid) list.SelectedItem = row;
             }
+            SelectionChanged?.Invoke();
         }
         remove.Click += (_, _) =>
         {

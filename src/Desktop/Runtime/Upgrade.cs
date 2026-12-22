@@ -32,6 +32,21 @@ internal static class Upgrade
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
     }
+    internal static void CleanStale(string localRoot)
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddMinutes(-2);
+            foreach (var dir in Directory.EnumerateDirectories(localRoot, "updater-*"))
+            {
+                var info = new DirectoryInfo(dir);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(info.Name, @"\Aupdater-[a-f0-9]{32}\z")) continue;
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LastWriteTimeUtc >= cutoff) continue;
+                try { info.Delete(true); } catch { }
+            }
+        }
+        catch { }
+    }
     internal static void Start(LocalStore store)
     {
         if (!Healthy()) throw new InvalidOperationException();
@@ -99,7 +114,7 @@ internal static class Upgrade
             journal.Available();
         }
         using var timer = new CancellationTokenSource(TimeSpan.FromMinutes(6));
-        var notice = await new Software(new Downloads(), Program.Version.Split('-')[0]).Background(local, true, Key(), files, timer.Token);
+        var notice = await new Software(new Downloads(NetworkManager.Core.Integration.WindowsHost.ReadMixedPort()), Program.Version.Split('-')[0]).Background(local, true, Key(), files, timer.Token);
         return notice.State is "current" or "installed" or "unpublished" ? 0 : 1;
     }
 }

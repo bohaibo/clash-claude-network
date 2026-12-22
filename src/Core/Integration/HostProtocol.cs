@@ -4,9 +4,10 @@ using static NetworkManager.Core.Configuration.Model;
 
 namespace NetworkManager.Core.Integration;
 
-public enum HostMode { Operation, Firewall, Reconfigure, Drill, Scheduled, Update, Check }
+public enum HostMode { Operation, Firewall, Reconfigure, Drill, Scheduled, Update, Check, Bypass, BypassCleanup, Schedule }
 public sealed record HostMessage(HostMode Mode, Identity Parent, ActionRequest? Action = null,
-    Selection? Choice = null, string? Uid = null, string? Approval = null, Guid? Token = null, string? SourceRevision = null)
+    Selection? Choice = null, string? Uid = null, string? Approval = null, Guid? Token = null, string? SourceRevision = null,
+    Maintenance.PrivateGroup[]? Groups = null, Maintenance.Schedule? Schedule = null)
 {
     public override string ToString() => Mode.ToString();
     public void CheckRevision(string actual) =>
@@ -14,6 +15,32 @@ public sealed record HostMessage(HostMode Mode, Identity Parent, ActionRequest? 
     public bool NeedsAdmin()
     {
         Need(Parent is { Pid: > 0, Birth: > 0 } && Enum.IsDefined(Mode));
+        if (Mode == HostMode.Bypass)
+        {
+            Need(Action == null && Choice == null && Uid == null && Approval == null && !Token.HasValue &&
+                Groups != null && Schedule == null && SourceRevision is { Length: 64 } && SourceRevision.All(char.IsAsciiHexDigitLower));
+            return true;
+        }
+        if (Mode == HostMode.BypassCleanup)
+        {
+            Need(Action == null && Choice == null && Uid == null && Approval == null && !Token.HasValue &&
+                Groups == null && Schedule == null && SourceRevision is { Length: 64 } && SourceRevision.All(char.IsAsciiHexDigitLower));
+            return true;
+        }
+        if (Mode == HostMode.Schedule)
+        {
+            Need(Action == null && Choice == null && Uid == null && Approval == null && !Token.HasValue &&
+                Groups == null && SourceRevision == null && Schedule != null);
+            _ = Schedule!.Checked();
+            return true;
+        }
+        if (Mode == HostMode.Scheduled)
+        {
+            Need(Action == null && Choice == null && Uid == null && Approval == null && !Token.HasValue &&
+                Groups == null && SourceRevision == null && Schedule == null);
+            return true;
+        }
+        Need(Groups == null && Schedule == null);
         bool watch = Mode is HostMode.Firewall or HostMode.Reconfigure or HostMode.Drill;
         Need(watch == Token.HasValue && Token != Guid.Empty);
         Need((Mode == HostMode.Operation) == (Action != null));

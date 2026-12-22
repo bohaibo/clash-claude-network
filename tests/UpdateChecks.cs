@@ -196,7 +196,7 @@ static partial class MaintenanceChecks
         settings.Save(new("scheduled", "23:59", 365));
         Check(settings.Matches(Schedule.Load(root)), "L02 matching");
         var owned = tasks.Item!;
-        foreach (var other in new[] { owned with { Sid = "another" }, owned with { Limited = false }, owned with { Exe = "other" }, owned with { Single = false } })
+        foreach (var other in new[] { owned with { Sid = "another" }, owned with { Elevated = false }, owned with { Exe = "other" }, owned with { Single = false } })
         {
             tasks.Item = other;
             Reject(() => settings.Save(new("manual")), "L02 ownership");

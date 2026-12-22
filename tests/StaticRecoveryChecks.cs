@@ -647,6 +647,99 @@ internal static class StaticRecoveryChecks
                     npmSecond.SequenceEqual(npmFirst),
                     "ApplicationProxies npm re-apply preserves settings idempotently");
             }
+
+            // Fresh Apply persists applied.json, rule_origins, and rule_generators so the first scheduled update works.
+            {
+                var bundle = await Bundle.Fetch(NetworkManager.Core.Maintenance.Preview.Source, default);
+                var sample = Samples.Input(0);
+                var effective = sample.Effective.DeepClone().AsObject();
+                effective["find-process-mode"] = "off";
+                var input = sample with { Rules = bundle.Lists, Bypass = [], Effective = effective };
+                var (store, vault) = MakeVault(root, "apply-rule-origins");
+                var target = new SpyTarget(BaseClient(input));
+                var outcome = await new Deployment(store, vault, target).Run(input, "a", origins: bundle.Sources);
+                var appliedPath = Path.Combine(store.Root, "applied.json");
+                var planPath = Path.Combine(store.Root, "plan.json");
+                var savedApplied = JsonSerializer.Deserialize<Origin[]>(File.ReadAllBytes(appliedPath))!;
+                var savedPlan = JsonNode.Parse(File.ReadAllBytes(planPath))!.AsObject();
+                var savedOriginA = savedPlan["rule_origins"]!["a"]!.Deserialize<Origin[]>()!;
+                var savedGenA = savedPlan["rule_generators"]!["a"]!.GetValue<string>();
+                assert(outcome.Committed &&
+                    savedApplied.SequenceEqual(bundle.Sources) &&
+                    savedOriginA.SequenceEqual(bundle.Sources) &&
+                    savedGenA == RuleJob.Generator,
+                    "Fresh Apply persists applied.json, rule_origins, and rule_generators");
+
+                // First scheduled update right after Apply succeeds without false migration error.
+                var schedule = new TaskSettings(store.Root, "fixture", "v2.exe", new NetworkManager.Core.Maintenance.Preview.Tasks());
+                schedule.Save(new());
+                var ruleHost = new AppliedRuleHost(target, store.Root);
+                var ruleFiles = new RuleFiles(store.Root, ruleHost);
+                var noop = await new RuleJob(store.Root, ruleFiles, NetworkManager.Core.Maintenance.Preview.Source).Run(true);
+                assert(!noop.Reviews[0].Migration && noop.State == "无变化" && ruleHost.Reloads == 0,
+                    "First scheduled update after Apply reports unchanged without migration error");
+
+                async Task<byte[]> SmallDelta(Uri uri, CancellationToken stop)
+                {
+                    var raw = await NetworkManager.Core.Maintenance.Preview.Source(uri, stop);
+                    if (uri.Segments.Last() == "direct.txt")
+                        return Bytes(Encoding.UTF8.GetString(raw) + "  - '+.fresh-apply-delta.cn'\n");
+                    return raw;
+                }
+                var delta = await new RuleJob(store.Root, ruleFiles, SmallDelta).Run(true);
+                assert(delta.State == "已发布" && ruleHost.Reloads == 1,
+                    "First scheduled update after Apply publishes small delta");
+
+                // Failed Apply does not create applied.json.
+                var (failStore, failVault) = MakeVault(root, "apply-rule-origins-fail");
+                var failTarget = new SpyTarget(BaseClient(input), failPreflight: true);
+                bool failed = await ThrowsAsync(() => new Deployment(failStore, failVault, failTarget).Run(input, "a", origins: bundle.Sources));
+                assert(failed && !File.Exists(Path.Combine(failStore.Root, "applied.json")),
+                    "Failed Apply does not create applied.json");
+
+                // Second profile Apply preserves companion rule_origins and rule_generators.
+                var expectedOriginA = JsonNode.Parse(File.ReadAllBytes(planPath))!.AsObject()["rule_origins"]!["a"]!.Deserialize<Origin[]>()!;
+                var secondBase = target.Read();
+                var idx = YamlCodec.Load(Encoding.UTF8.GetString(secondBase["profiles.yaml"]));
+                idx["items"]!.AsArray().Add(new JsonObject
+                {
+                    ["uid"] = "b", ["type"] = "remote", ["name"] = "Second", ["file"] = "b.yaml"
+                });
+                secondBase["profiles.yaml"] = Bytes(YamlCodec.Dump(idx));
+                secondBase["profiles/b.yaml"] = secondBase["profiles/a.yaml"].ToArray();
+                target.Fileset = secondBase;
+                var choiceB = new Selection("", new Pick("b", "US-02"));
+                var imageB = new ClientImage(secondBase);
+                var inputB = input with
+                {
+                    Choice = choiceB,
+                    Sources = imageB.Sources(choiceB),
+                    Effective = imageB.Effective
+                };
+                var secondOutcome = await new Deployment(store, vault, target).Run(inputB, "b", origins: bundle.Sources);
+                var planAfterB = JsonNode.Parse(File.ReadAllBytes(planPath))!.AsObject();
+                assert(secondOutcome.Committed &&
+                    planAfterB["rule_origins"]!["a"]!.Deserialize<Origin[]>()!.SequenceEqual(expectedOriginA) &&
+                    planAfterB["rule_origins"]!["b"]!.Deserialize<Origin[]>()!.SequenceEqual(bundle.Sources) &&
+                    planAfterB["rule_generators"]!["a"]!.GetValue<string>() == RuleJob.Generator &&
+                    planAfterB["rule_generators"]!["b"]!.GetValue<string>() == RuleJob.Generator,
+                    "Companion Apply preserves existing profile rule_origins and rule_generators");
+            }
         }
+    }
+
+    sealed class AppliedRuleHost(SpyTarget target, string root) : IRuleFiles
+    {
+        public int Reloads;
+        public Dictionary<string, byte[]> ClientFiles() => target.Read();
+        public RuleContext Context()
+        {
+            var plan = Files.Read(Files.Child(root, "plan.json"));
+            var links = plan["registered_profiles"]!.Deserialize<Link[]>()!;
+            return new(links, [], new());
+        }
+        public void ReplaceClient(string path, byte[]? expected, byte[]? value) => target.Replace(path, expected, value);
+        public void Check(string yaml) { _ = YamlCodec.Load(yaml); }
+        public void ReloadAndConfirm(Candidate expected) { Reloads++; }
     }
 }

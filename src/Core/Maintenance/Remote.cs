@@ -57,6 +57,71 @@ internal sealed class GithubCli(string executable) : IGistApi
     }
 }
 
+internal sealed class GithubTokenApi(Func<string?> readToken, Func<int?>? readProxyPort = null) : IGistApi
+{
+    public async Task<JsonNode> Call(string route, JsonObject? body, CancellationToken stop)
+    {
+        string? token = readToken();
+        Need(!string.IsNullOrWhiteSpace(token), "未配置 GitHub Token");
+        var method = body == null ? System.Net.Http.HttpMethod.Get : route == "gists" ? System.Net.Http.HttpMethod.Post : System.Net.Http.HttpMethod.Patch;
+        string? jsonBody = body?.ToJsonString();
+        var ports = new List<int?> { null };
+        if (readProxyPort?.Invoke() is int port and > 0 and <= 65535) ports.Add(port);
+        Exception? lastError = null;
+        foreach (var via in ports)
+        {
+            stop.ThrowIfCancellationRequested();
+            using var handler = new System.Net.Http.HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                UseDefaultCredentials = false,
+                UseProxy = via != null,
+                Proxy = via == null ? null : new System.Net.WebProxy("http://127.0.0.1:" + via)
+            };
+            using var client = new System.Net.Http.HttpClient(handler) { BaseAddress = new Uri("https://api.github.com/"), Timeout = TimeSpan.FromSeconds(45) };
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("NetworkManager/3.0");
+            using var req = new System.Net.Http.HttpRequestMessage(method, route);
+            if (jsonBody != null) req.Content = new System.Net.Http.StringContent(jsonBody, Encoding.UTF8, "application/json");
+            System.Net.Http.HttpResponseMessage res;
+            try
+            {
+                res = await client.SendAsync(req, stop);
+            }
+            catch (Exception ex) when ((ex is System.Net.Http.HttpRequestException or TaskCanceledException) && !stop.IsCancellationRequested)
+            {
+                lastError = ex;
+                continue;
+            }
+            using (res)
+            {
+                if (!res.IsSuccessStatusCode)
+                {
+                    string reason = (int)res.StatusCode switch
+                    {
+                        401 => "GitHub Token 无效或已过期，请重新生成并保存。",
+                        403 => "GitHub Token 缺少 gist 权限或触发访问限制，请确认已勾选 gist 权限。",
+                        404 => "未找到该 Gist，请核对链接是否属于当前 GitHub 账号。",
+                        _ => $"GitHub Token 请求失败（HTTP {(int)res.StatusCode}）。"
+                    };
+                    throw new InvalidDataException(reason);
+                }
+                return JsonNode.Parse(await res.Content.ReadAsStringAsync(stop))!;
+            }
+        }
+        throw new InvalidDataException("无法连接 GitHub API，请检查网络或 Clash 代理状态。", lastError);
+    }
+}
+internal sealed class AutoGistApi(string ghExe, Func<string?> readToken, Func<int?>? readProxyPort = null) : IGistApi
+{
+    public Task<JsonNode> Call(string route, JsonObject? body, CancellationToken stop)
+        => !string.IsNullOrWhiteSpace(readToken())
+            ? new GithubTokenApi(readToken, readProxyPort).Call(route, body, stop)
+            : new GithubCli(ghExe).Call(route, body, stop);
+}
+
 public sealed class Remote(IGistApi api)
 {
     static GistLink Secret(JsonObject gist)

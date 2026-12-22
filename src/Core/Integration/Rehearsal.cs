@@ -154,13 +154,13 @@ public static class Rehearsal
             throw new InvalidOperationException();
         }
         var admin = new Operations(reopened, vault, ports, WorkerRole.Administrator);
-        await Deny(admin, action);
+        await Deny(local, action);
         await Deny(admin, new(Operation.Snapshot, "SNAPSHOT"));
         var other = Guid.NewGuid().ToString("N");
-        await Deny(local, new(Operation.RecoverSettings, other, other));
+        await Deny(admin, new(Operation.RecoverSettings, other, other));
         That(!Directory.Exists(Files.Child(store.Root, "gui/jobs")));
-        var result = await local.Run(action, new());
-        await Deny(local, action);
+        var result = await admin.Run(action, new());
+        await Deny(admin, action);
         var logs = new Diagnostics.Records(reopened.Root);
         var job = new Diagnostics.JobHistory(reopened.Root).Load(logs.Recent(Diagnostics.FolderKind.Jobs).Single());
         return !vault.IsValueCreated && result.Completed && fresh.Matches(new()) && job.EndEvent && job.Exit == 0 &&
@@ -209,7 +209,7 @@ public static class Rehearsal
                 var change = await editor.Save(editor.Load().Revision, [new("fixture", "示例", true, [], ["+.office.invalid"], [])]);
                 That(change.Published && change.Cleanup?.Complete == true && Files.Text(host.Fileset["clash-verge.yaml"]).Contains("office.invalid"));
                 var auditHost = new Diagnostics.Fixture(candidate: Compiler.Generate(input with { Bypass = change.State.Rules }));
-                var verify = new Operations(store, new Lazy<SnapshotVault>(() => vault), new(host, Audit: new Diagnostics.Audit(store.Root, auditHost, auditHost.Plan)), WorkerRole.Ordinary);
+                var verify = new Operations(store, new Lazy<SnapshotVault>(() => vault), new(host, Audit: new Diagnostics.Audit(store.Root, auditHost, auditHost.Plan)), WorkerRole.Administrator);
                 var check = await verify.Run(new(Operation.Verify, "VERIFY"), new());
                 That(check.Completed && check.Accepted == null);
                 host.Steps.Add("手动快照、分组发布与连通性复核");

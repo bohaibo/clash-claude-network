@@ -14,6 +14,11 @@ internal sealed class AcceptanceView : StackPanel
     readonly TextBlock stages = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 21 };
     readonly TextBlock loading = new() { Text = "正在读取配置、规则和验收记录…", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 6, 0, 0), Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B)) };
     readonly Button refresh = new() { Content = "刷新验收状态", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
+    internal bool ShowRefreshButton
+    {
+        get => refresh.Visibility == Visibility.Visible;
+        set => refresh.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+    }
     readonly Func<Task<LocalState>> read;
     Task? flight;
     bool again;

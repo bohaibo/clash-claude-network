@@ -34,17 +34,12 @@ public sealed record ActionRequest(Operation Action, string Confirmation, string
             _ => throw new InvalidDataException()
         };
         Need(Confirmation == expected);
-        return Action switch
-        {
-            Operation.RecoverSettings => WorkerRole.Local,
-            Operation.UpdateRules or Operation.RecoverRules or Operation.Verify => WorkerRole.Ordinary,
-            _ => WorkerRole.Administrator
-        };
+        return WorkerRole.Administrator;
     }
 }
 
 internal sealed record OperationInputs(Request? Input = null, string? Uid = null, string? Approval = null,
-    ReconfigureRequest? Reconfigure = null);
+    ReconfigureRequest? Reconfigure = null, Origin[]? Origins = null);
 internal sealed record OperationPorts(ITarget Target, IRestoreTarget? Restore = null, IReconfigureWorker? Reconfigure = null,
     Audit? Audit = null, DrillStore? Drill = null, MaintenanceWorker? Updates = null, TaskSettings? Settings = null);
 internal sealed record OperationResult(bool Completed, bool? Accepted = null, bool? Synced = null, string? Reference = null, Outcome? Publication = null);
@@ -59,6 +54,7 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
         var op = request.Action;
         Need((op == Operation.Apply) == (args.Input != null) && (op == Operation.Apply) == (args.Uid != null));
         Need((op == Operation.Reconfigure) == (args.Reconfigure != null) && (op == Operation.Restore) == (args.Approval != null));
+        Need(args.Origins == null || op is Operation.Apply or Operation.Reconfigure);
         using var lease = new FileStream(Files.Child(root, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var journal = new Journal(root);
         bool Has(string key) => Files.Exists(Files.Child(root, key));
@@ -131,7 +127,7 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
             switch (op)
             {
                 case Operation.Apply:
-                    var outcome = await Deployment().Run(args.Input!, args.Uid!, stop: stop);
+                    var outcome = await Deployment().Run(args.Input!, args.Uid!, stop: stop, origins: args.Origins);
                     return new(outcome.Committed, outcome.Accepted, Publication: outcome);
                 case Operation.Supplement:
                     await Deployment().Supplement(vault.Value.Default()!, node!, stop);

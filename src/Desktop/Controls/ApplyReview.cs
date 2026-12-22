@@ -51,6 +51,14 @@ internal sealed class ApplyReview : Window
                 changes.Children.Add(new Expander { Header = $"{group.Key} · {group.Count()} 项", Content = rows, IsExpanded = false, Margin = new Thickness(0, 6, 0, 0) });
             }
             panel.Children.Add(changes);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "提示：为防止配置在核对期间变化，本预览 30 秒内有效；超时重新打开确认即可。",
+                Margin = new Thickness(4, 12, 4, 0),
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x64, 0x74, 0x8B)),
+                FontSize = 12.5
+            });
         }
         panel.Children.Add(consent);
         panel.Children.Add(actions);

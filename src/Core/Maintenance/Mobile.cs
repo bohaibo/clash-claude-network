@@ -169,12 +169,30 @@ public sealed class ImportQueue(string root, TimeProvider clock)
         return Files.Child(root, "gist-imports/" + token + ".json");
     }
     public async Task<ImportSummary> Fetch(Downloads http, GistLink link, PrivateGroup[] local, string? password = null,
-        bool switches = false, CancellationToken stop = default)
+        bool switches = false, CancellationToken stop = default, bool includePlainDirect = false)
     {
         string revision = Digest(local);
         var choice = Mobile.Import(await http.Gist(link, Android, stop));
-        PrivateGroup[] remote = password == null ? [] : PrivateSync.Open(Files.Text(await http.Gist(link, Private, stop)), password);
-        var merged = password == null ? local : PrivateSync.Merge(local, remote, switches);
+        PrivateGroup[] remote = [];
+        if (password != null)
+            remote = PrivateSync.Open(Files.Text(await http.Gist(link, Private, stop)), password);
+        else if (includePlainDirect)
+        {
+            try { remote = PrivateSync.ParsePlain(Files.Text(await http.Gist(link, GistLink.Direct, stop))); }
+            catch (Exception e) when (e is System.Net.Http.HttpRequestException or IOException or InvalidDataException) { remote = []; }
+        }
+        var merged = remote.Length == 0 ? local : PrivateSync.Merge(local, remote, password != null ? switches : true);
+        return StageInternal(link.Page, choice, local, remote, merged, revision);
+    }
+    public ImportSummary StageLocal(byte[] bytes, PrivateGroup[] local, bool switches = true)
+    {
+        string revision = Digest(local);
+        var (choice, remote) = ShareBundle.Import(bytes);
+        var merged = remote.Length == 0 ? local : PrivateSync.Merge(local, remote, switches);
+        return StageInternal("", choice, local, remote, merged, revision);
+    }
+    ImportSummary StageInternal(string linkPage, Selection choice, PrivateGroup[] local, PrivateGroup[] remote, PrivateGroup[] merged, string revision)
+    {
         string token = Guid.NewGuid().ToString("N");
         var folder = Directory.CreateDirectory(Files.Child(root, "gist-imports"));
         lock (staged)
@@ -190,11 +208,11 @@ public sealed class ImportQueue(string root, TimeProvider clock)
             }
         }
         Need(revision == Digest(local));
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Data(link.Page, choice, merged, revision));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Data(linkPage, choice, merged, revision));
         Files.Atomic(PathFor(token), bytes, false);
         lock (staged) staged.Add(token, (clock.GetTimestamp(), Files.Hash(bytes)));
         int added = merged.Length - local.Length;
-        return new(token, choice.Name, choice.Region, added, remote.Length - added, merged.Count(g => g.Enabled));
+        return new(token, choice.Name, choice.Region, added, Math.Max(0, remote.Length - added), merged.Count(g => g.Enabled));
     }
     public void Cancel(string token)
     {
@@ -217,6 +235,8 @@ public sealed class ImportQueue(string root, TimeProvider clock)
         }
     }
     public void Consume(string token, PrivateGroup[] current, Action<Selection, PrivateGroup[], GistLink> apply)
+        => ConsumeOptional(token, current, (choice, groups, link) => apply(choice, groups, link ?? throw new InvalidDataException()));
+    public void ConsumeOptional(string token, PrivateGroup[] current, Action<Selection, PrivateGroup[], GistLink?> apply)
     {
         (long Time, string Hash) entry;
         lock (staged) Need(staged.Remove(token, out entry));
@@ -224,7 +244,7 @@ public sealed class ImportQueue(string root, TimeProvider clock)
         try
         {
             var data = Read(token, current, entry);
-            apply(data.Choice, data.Groups, new GistLink(data.Link));
+            apply(data.Choice, data.Groups, string.IsNullOrEmpty(data.Link) ? null : new GistLink(data.Link));
         }
         finally { File.Delete(path); }
     }

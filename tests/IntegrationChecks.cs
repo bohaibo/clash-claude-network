@@ -109,10 +109,32 @@ internal static class IntegrationChecks
             Test(!HostProtocol.RolesMatch(packet, self with { Birth = self.Birth + 1 }, false, packet.NeedsAdmin()), "V1-0460 cross-process identity " + c.Action);
             Test(!HostProtocol.RolesMatch(packet, self with { Pid = self.Pid + 1 }, false, packet.NeedsAdmin()), "V1-0446 unknown peer " + c.Action);
             Reject(() => (packet with { Token = Guid.NewGuid() }).NeedsAdmin(), "B01 mixed watch " + c.Action);
-            Test(role == (c.Action == Operation.RecoverSettings ? WorkerRole.Local : c.Action is Operation.Verify or Operation.UpdateRules or Operation.RecoverRules ? WorkerRole.Ordinary : WorkerRole.Administrator), "B02 " + c.Action);
+            Test(role == WorkerRole.Administrator, "B02 " + c.Action);
             Reject(() => (c with { Confirmation = "invalid" }).Validate(), "B01 confirmation " + c.Action);
             Reject(() => (c with { Target = "../bad" }).Validate(), "B01 invalid target " + c.Action);
         }
+        var bypassMsg = new HostMessage(HostMode.Bypass, self, SourceRevision: new string('a', 64), Groups: []);
+        Test(bypassMsg.NeedsAdmin() && HostProtocol.Authorize(bypassMsg, self, false, true) == HostProtocol.Live &&
+            !HostProtocol.RolesMatch(bypassMsg, self, false, false), "B02 bypass requires admin");
+        var decodedBypass = HostProtocol.Decode(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bypassMsg));
+        Test(decodedBypass.Mode == HostMode.Bypass && decodedBypass.Groups is { Length: 0 }, "B02 bypass roundtrip");
+        Reject(() => (bypassMsg with { SourceRevision = null }).NeedsAdmin(), "B02 bypass requires revision");
+        Reject(() => new HostMessage(HostMode.Check, self, Groups: []).NeedsAdmin(), "B02 groups rejected on non-bypass");
+        var bypassCleanMsg = new HostMessage(HostMode.BypassCleanup, self, SourceRevision: new string('b', 64));
+        Test(bypassCleanMsg.NeedsAdmin() && HostProtocol.Authorize(bypassCleanMsg, self, false, true) == HostProtocol.Live &&
+            !HostProtocol.RolesMatch(bypassCleanMsg, self, false, false), "B02 bypass cleanup requires admin");
+        var decodedClean = HostProtocol.Decode(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bypassCleanMsg));
+        Test(decodedClean.Mode == HostMode.BypassCleanup && decodedClean.SourceRevision == new string('b', 64), "B02 bypass cleanup roundtrip");
+        Reject(() => (bypassCleanMsg with { Groups = [] }).NeedsAdmin(), "B02 bypass cleanup rejects groups");
+        Reject(() => (bypassCleanMsg with { SourceRevision = null }).NeedsAdmin(), "B02 bypass cleanup requires revision");
+        var schedMsg = new HostMessage(HostMode.Schedule, self, Schedule: new NetworkManager.Core.Maintenance.Schedule("scheduled", "04:30", 7));
+        Test(schedMsg.NeedsAdmin() && HostProtocol.Authorize(schedMsg, self, false, true) == HostProtocol.Live &&
+            !HostProtocol.RolesMatch(schedMsg, self, false, false), "B02 schedule requires admin");
+        var decodedSched = HostProtocol.Decode(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(schedMsg));
+        Test(decodedSched.Mode == HostMode.Schedule && decodedSched.Schedule is { Mode: "scheduled", Time: "04:30", Days: 7 }, "B02 schedule roundtrip");
+        Reject(() => (schedMsg with { Schedule = new NetworkManager.Core.Maintenance.Schedule("bad") }).NeedsAdmin(), "B02 schedule rejects invalid");
+        var scheduledMsg = new HostMessage(HostMode.Scheduled, self);
+        Test(scheduledMsg.NeedsAdmin() && !HostProtocol.Authorize(scheduledMsg, self, false, true), "B02 scheduled requires admin and blocks IPC");
         Reject(() => new ActionRequest((Operation)99, "").Validate(), "B01 invalid action");
         Reject(() => HostProtocol.Decode("{}"u8), "V1-0462 missing host identity");
         Reject(() => HostProtocol.Decode("null"u8), "V1-0458 no anonymous session");
@@ -127,7 +149,7 @@ internal static class IntegrationChecks
             Reject(() => new ActionRequest(Operation.Restore, path, path).Validate(), "V1-0461 reject external path");
         }
         Reject(() => new ActionRequest(Operation.UpdateRules, "UPDATE-LARGE-DELTA", Review: requestId).Validate(), "K07 short id");
-        Test(new ActionRequest(Operation.UpdateRules, "UPDATE-LARGE-DELTA", Review: requestId + requestId).Validate() == WorkerRole.Ordinary, "K07 review role");
+        Test(new ActionRequest(Operation.UpdateRules, "UPDATE-LARGE-DELTA", Review: requestId + requestId).Validate() == WorkerRole.Administrator, "K07 review role");
         void Test(bool ok, string name)
         {
             if (!ok) throw new InvalidOperationException(name);

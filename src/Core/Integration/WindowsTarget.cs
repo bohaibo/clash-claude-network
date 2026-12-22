@@ -26,10 +26,14 @@ internal sealed class WindowsTarget(LocalStore store, EnvironmentView expected, 
         {
             var dir = Files.Child(store.Root, "incremental-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            Files.Atomic(Files.Child(dir, "system.json"), original.Records["system.json"], false);
-            await WindowsSystem.Run(NativeStep.Incremental, dir, expected.Core.Path, region, stop);
-            foreach (var key in new[] { "location.json", "region-time.json" })
-                if (!original.Records.ContainsKey(key)) result[key] = File.ReadAllBytes(Files.Child(dir, key));
+            try
+            {
+                Files.Atomic(Files.Child(dir, "system.json"), original.Records["system.json"], false);
+                await WindowsSystem.Run(NativeStep.Incremental, dir, expected.Core.Path, region, stop);
+                foreach (var key in new[] { "location.json", "region-time.json" })
+                    if (!original.Records.ContainsKey(key)) result[key] = File.ReadAllBytes(Files.Child(dir, key));
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
         }
         return result;
     }
