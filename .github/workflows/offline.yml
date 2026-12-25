@@ -24,7 +24,7 @@ jobs:
         run: |
           $keyPath = '.local/tests/ci-live.der'
           New-Item -ItemType Directory -Path (Split-Path $keyPath -Parent) -Force | Out-Null
-          $ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve]::NamedCurves.nistP256)
+          $ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
           try {
             [IO.File]::WriteAllBytes($keyPath, $ec.ExportSubjectPublicKeyInfo())
           } finally {
