@@ -250,7 +250,7 @@ internal sealed partial class LiveWorkspace
                 await acceptanceView.Refresh(true);
             }
             rulesNotice.Text = LiveActions.Result(code);
-            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            AppDialog.Info(owner, LiveActions.Result(code), "分流规则更新", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
         catch (Exception error)
         {
@@ -295,7 +295,7 @@ internal sealed partial class LiveWorkspace
                 await acceptanceView.Refresh(true);
             }
             rulesNotice.Text = LiveActions.Result(code);
-            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            AppDialog.Info(owner, LiveActions.Result(code), "分流规则更新", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
         catch (Exception error)
         {

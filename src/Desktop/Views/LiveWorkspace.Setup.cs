@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using NetworkManager.Core.Diagnostics;
+using NetworkManager.Core.Integration;
 
 namespace NetworkManager;
 
@@ -110,7 +111,11 @@ internal sealed partial class LiveWorkspace
         {
             setupExpandedByUser = !setupExpandedByUser;
             ApplySetupCardState(hasPlan);
-            if (setupExpandedByUser) UiMotion.Reveal(setupBody, offsetY: 6, durationMs: 150, immediate: fixture);
+            if (setupExpandedByUser)
+            {
+                UiMotion.Reveal(setupBody, offsetY: 6, durationMs: 150, immediate: fixture);
+                ExpandComparisonForConfig();
+            }
         };
         formHeader.Children.Add(toggleSetupBtn);
         DockPanel.SetDock(reloadSubsButton, Dock.Right);
@@ -156,6 +161,10 @@ internal sealed partial class LiveWorkspace
         setupBody.Children.Add(ctaRow);
         formPanel.Children.Add(setupBody);
         stack.Children.Add(Card(formPanel));
+
+        // V1-style collapsible Before/After State Comparison Card (collapsed by default, auto-expands when configuring)
+        comparisonCard.RefreshRequested += () => _ = LoadStatePreviewAsync(autoExpand: false);
+        stack.Children.Add(comparisonCard);
 
         // 6-item What This Does Grid
         var whatPanel = new StackPanel();
@@ -216,8 +225,16 @@ internal sealed partial class LiveWorkspace
         var reconfig = new Button { Content = "重置并重新配置", Margin = new Thickness(0, 0, 0, 6) };
         ApplyStyle(supp, "SecondaryButton");
         ApplyStyle(reconfig, "SecondaryButton");
-        supp.Click += async (_, _) => await RunSimpleActionAsync(4, "按当前配置重新补全分流规则与系统设置？");
-        reconfig.Click += async (_, _) => await RunSimpleActionAsync(5, "先还原到首次配置前状态，再按当前配置重新应用？此操作需要管理员权限。");
+        supp.Click += async (_, _) =>
+        {
+            ExpandComparisonForConfig();
+            await RunSimpleActionAsync(4, "按当前配置重新补全分流规则与系统设置？");
+        };
+        reconfig.Click += async (_, _) =>
+        {
+            ExpandComparisonForConfig();
+            await RunSimpleActionAsync(5, "先还原到首次配置前状态，再按当前配置重新应用？此操作需要管理员权限。");
+        };
         moreButtons.Children.Add(supp);
         moreButtons.Children.Add(reconfig);
         moreStack.Children.Add(moreButtons);
@@ -596,10 +613,64 @@ internal sealed partial class LiveWorkspace
         }
     }
 
+    void ExpandComparisonForConfig()
+    {
+        RefreshComparisonDisplay(isPostApply: false, isApplying: busy);
+        if (!comparisonCard.IsExpanded)
+            comparisonCard.SetExpanded(true, animate: !fixture);
+        if (latestStatePreview == null && !fixture)
+            _ = LoadStatePreviewAsync(autoExpand: true);
+    }
+
+    Core.Configuration.Selection? TryReadCurrentSelection()
+    {
+        try { return setupForm.Ready() ? setupForm.Read().Value : null; }
+        catch { return null; }
+    }
+
+    void RefreshComparisonDisplay(bool isPostApply = false, bool isApplying = false, StatePreview? beforeOverride = null, StatePreview? afterActual = null)
+    {
+        var source = beforeOverride ?? latestStatePreview;
+        if (source == null) return;
+        var report = source.Compare(TryReadCurrentSelection(), DateTimeOffset.UtcNow, afterActual);
+        comparisonCard.Display(report, isPostApply: isPostApply, isApplying: isApplying);
+    }
+
+    async Task LoadStatePreviewAsync(bool autoExpand = false)
+    {
+        int gen = ++previewLoadGen;
+        comparisonCard.ShowLoading();
+        try
+        {
+            var preview = await Task.Run(readStatePreview);
+            if (gen != previewLoadGen) return;
+            latestStatePreview = preview;
+            RefreshComparisonDisplay(isPostApply: false, isApplying: busy);
+            if (autoExpand && !comparisonCard.IsExpanded)
+                comparisonCard.SetExpanded(true, animate: !fixture);
+        }
+        catch
+        {
+            if (gen != previewLoadGen) return;
+            latestStatePreview = StatePreview.Empty();
+            RefreshComparisonDisplay(isPostApply: false, isApplying: busy);
+        }
+    }
+
     void UpdateApplyEnabled()
     {
         bool ready = setupForm.Ready();
         applyButton.IsEnabled = !busy && currentPending == null && sourceRevision != null && ready;
+        if (ready && nav.SelectedIndex == 0 && latestStatePreview != null && !busy)
+        {
+            RefreshComparisonDisplay(isPostApply: false, isApplying: false);
+            if (!comparisonCard.IsExpanded && !hasPlan)
+                comparisonCard.SetExpanded(true, animate: !fixture);
+        }
+        else if (ready && nav.SelectedIndex == 0 && latestStatePreview == null && !fixture && !hasPlan)
+        {
+            _ = LoadStatePreviewAsync(autoExpand: true);
+        }
         if (busy)
         {
             applyHint.Foreground = BrushOf("TextMuted", "#73726B");
@@ -633,9 +704,18 @@ internal sealed partial class LiveWorkspace
     {
         if (fixture || busy || sourceRevision == null || !setupForm.Ready()) return;
         SetBusy(true);
+        StatePreview? beforeSnapshot = latestStatePreview;
         try
         {
             var (id, choice) = setupForm.Read();
+            if (beforeSnapshot == null)
+            {
+                try { beforeSnapshot = await Task.Run(readStatePreview); latestStatePreview = beforeSnapshot; }
+                catch { beforeSnapshot = StatePreview.Empty(); }
+            }
+            comparisonCard.Display(beforeSnapshot.Compare(choice, DateTimeOffset.UtcNow), isPostApply: false, isApplying: true);
+            if (!comparisonCard.IsExpanded) comparisonCard.SetExpanded(true, animate: !fixture);
+
             int code = await LiveActions.Execute(1, id, "", ConfirmDialog, choice, sourceRevision, owner, setupForm, dock);
             if (code is 0 or 4 or 12 or 13)
             {
@@ -645,7 +725,15 @@ internal sealed partial class LiveWorkspace
                     while (setupForm.HasPendingBypassSave && ConfirmDialog("导入的临时直连分组尚未保存，是否立即重试保存？"))
                         await setupForm.RetryPendingBypassAsync(owner);
                 }
-                catch { MessageBox.Show(owner, "节点已应用，但导入来源记录或直连分组保存未完成。", "网络配置中心"); }
+                catch { AppDialog.Info(owner, "节点已应用，但导入来源记录或直连分组保存未完成。", "网络配置中心", DialogTone.Warning); }
+                try
+                {
+                    var afterSnapshot = await Task.Run(readStatePreview);
+                    latestStatePreview = afterSnapshot;
+                    comparisonCard.Display(beforeSnapshot.Compare(choice, DateTimeOffset.UtcNow, afterSnapshot), isPostApply: true);
+                    if (!comparisonCard.IsExpanded) comparisonCard.SetExpanded(true, animate: !fixture);
+                }
+                catch { }
                 InvalidatePages();
                 setupForm.Reset();
                 setupExpandedByUser = false;
@@ -658,12 +746,12 @@ internal sealed partial class LiveWorkspace
                 4 => "配置已写入，但自动验收未全部通过。\n\n建议打开「网络与规则」查看验收详情；如需完整生效也请先重启一次电脑。",
                 _ => LiveActions.Result(code)
             };
-            MessageBox.Show(owner, applyMsg, "网络配置中心");
+            AppDialog.Info(owner, applyMsg, "网络配置中心", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
         catch (Exception error)
         {
             LogBrokerFailure(error);
-            MessageBox.Show(owner, "无法完成配置，请核对订阅状态、权限与事务记录。", "网络配置中心");
+            AppDialog.Info(owner, "无法完成配置，请核对订阅状态、权限与事务记录。", "网络配置中心", DialogTone.Danger);
         }
         finally
         {
@@ -681,12 +769,12 @@ internal sealed partial class LiveWorkspace
             int code = await LiveActions.Execute(index, "", "", _ => ConfirmDialog(confirmMessage), owner: owner, dock: dock);
             if (index is 4 or 5 && code != 3) InvalidatePages();
             if (index is 6 or 7 && code != 3 && nav.SelectedIndex == 1) await acceptanceView.Refresh(true);
-            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            AppDialog.Info(owner, LiveActions.Result(code), "网络配置中心", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
         catch (Exception error)
         {
             LogBrokerFailure(error);
-            MessageBox.Show(owner, "无法完成操作，请检查权限与事务记录。", "网络配置中心");
+            AppDialog.Info(owner, "无法完成操作，请检查权限与事务记录。", "网络配置中心", DialogTone.Danger);
         }
         finally
         {
@@ -705,7 +793,7 @@ internal sealed partial class LiveWorkspace
             int code = await LiveActions.Execute(p.Index, p.Target, "", _ => ConfirmDialog($"立即恢复：{p.Title}？"), owner: owner, dock: dock);
             if (p.Index == 14 && code == 0)
             {
-                MessageBox.Show(owner, "即将退出并自动完成软件更新恢复。", "网络配置中心");
+                AppDialog.Info(owner, "即将退出并在更新进度窗口中自动完成恢复。", "软件更新恢复", DialogTone.Info);
                 SetBusy(false);
                 owner.Close();
                 return;
@@ -714,14 +802,15 @@ internal sealed partial class LiveWorkspace
             if (p.Index == 2)
             {
                 await LoadSnapshotsAsync();
-                MessageBox.Show(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code), "网络配置中心");
+                AppDialog.Info(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code),
+                    "快照恢复", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
             }
-            else MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+            else AppDialog.Info(owner, LiveActions.Result(code), "网络配置中心", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
         catch (Exception error)
         {
             LogBrokerFailure(error);
-            MessageBox.Show(owner, "恢复未完成，请查看日志与事务记录。", "网络配置中心");
+            AppDialog.Info(owner, "恢复未完成，请核对事务记录。", "网络配置中心", DialogTone.Danger);
         }
         finally
         {

@@ -146,12 +146,16 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
                         report: stage => history.Report(id, stage));
                     return new(outcome.Committed, outcome.Accepted, Publication: outcome);
                 case Operation.Supplement:
+                    history.ReportStep(id, "检查当前配置", 1, 3);
                     await Deployment().Supplement(vault.Value.Default()!, node!, stop);
+                    history.ReportStep(id, "补充系统与防火墙设置", 2, 3);
+                    history.ReportStep(id, "复核状态", 3, 3);
                     return new(true);
                 case Operation.Snapshot:
                     using (var held = new FileStream(Files.Child(root, "deployment.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                     {
                         journal.Available();
+                        history.ReportStep(id, "读取客户端与系统状态", 1, 3);
                         var prior = new ClientImage(ports.Target.Read());
                         var capture = await ports.Target.Manual(stop);
                         var actual = new ClientImage(ports.Target.Read());
@@ -163,16 +167,22 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
                             Need(!wrapper.Suffix);
                             capture = capture with { Configured = true, Node = wrapper.Node };
                         }
+                        history.ReportStep(id, "生成校验快照", 2, 3);
                         stop.ThrowIfCancellationRequested();
-                        return new(true, Reference: vault.Value.Manual(capture));
+                        var savedId = vault.Value.Manual(capture);
+                        history.ReportStep(id, "完成保存", 3, 3);
+                        return new(true, Reference: savedId);
                     }
                 case Operation.Restore:
                     var name = request.Target!;
-                    var restored = Has("restore-pending.json") ? vault.Value.Resume(name, ports.Restore!) :
-                        vault.Value.Execute(name, name, args.Approval!, ports.Restore!);
+                    void OnRestoreStep(Step step, int number, int total) => history.ReportRestore(id, step, number, total);
+                    var restored = Has("restore-pending.json") ? vault.Value.Resume(name, ports.Restore!, OnRestoreStep) :
+                        vault.Value.Execute(name, name, args.Approval!, ports.Restore!, OnRestoreStep);
                     return new(restored.Complete, Reference: restored.Pending?.ToString());
                 case Operation.Reconfigure:
+                    history.ReportStep(id, "准备并还原基线", 1, 2);
                     var change = await vault.Value.Reconfigure(args.Reconfigure!, ports.Reconfigure!, stop);
+                    history.ReportStep(id, "重新应用当前配置", 2, 2);
                     return new(change.Applied, Reference: change.Guard.ToString());
                 case Operation.Audit:
                 case Operation.Verify:
@@ -180,19 +190,31 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
                     bool ok = run.Passed(run.Revision, Audit.Version, run.Simulated);
                     return new(ok, run.Simulated || op == Operation.Verify ? null : ok, Reference: run.Id.ToString("N"));
                 case Operation.RecoverDrill:
-                    ports.Drill!.Retry(Guid.ParseExact(request.Target!, "N")); return new(true);
+                    history.ReportStep(id, "恢复演练状态", 1, 2);
+                    ports.Drill!.Retry(Guid.ParseExact(request.Target!, "N"));
+                    history.ReportStep(id, "确认恢复完成", 2, 2);
+                    return new(true);
                 case Operation.UpdateRules:
+                    history.ReportStep(id, "检查当前规则与来源", 1, 3);
                     if (rules.HasValue)
                     {
                         Need(request.Review == null);
                         ports.Updates!.RecoverRules(rules.Value);
                     }
+                    history.ReportStep(id, "下载校验并更新规则", 2, 3);
                     var update = await ports.Updates!.Manual(request.Review, stop);
+                    history.ReportStep(id, "同步状态", 3, 3);
                     return new(update.Ticket == null && update.State != "关联已变化", Synced: update.SyncFailed ? false : null, Reference: update.Ticket, Skipped: update.State == "关联已变化");
                 case Operation.RecoverRules:
-                    ports.Updates!.RecoverRules(rules!.Value); return new(true);
+                    history.ReportStep(id, "核对并恢复规则事务", 1, 2);
+                    ports.Updates!.RecoverRules(rules!.Value);
+                    history.ReportStep(id, "恢复完成", 2, 2);
+                    return new(true);
                 case Operation.RecoverSettings:
-                    ports.Settings!.Recover(settings!.Value); return new(true);
+                    history.ReportStep(id, "核对并恢复定时任务设置", 1, 2);
+                    ports.Settings!.Recover(settings!.Value);
+                    history.ReportStep(id, "恢复完成", 2, 2);
+                    return new(true);
                 default: throw new InvalidDataException();
             }
         }

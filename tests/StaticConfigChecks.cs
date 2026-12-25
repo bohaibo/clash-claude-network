@@ -252,6 +252,31 @@ internal static class StaticConfigChecks
             assert(freshOk && staleOk, "V1-0583 typed ApplyImpact preview rows");
         }
 
+        // StatePreview produces 4 V1 comparison groups for both Before-vs-Target and Before-vs-Actual-After.
+        {
+            var now = DateTimeOffset.UtcNow;
+            var before = new StatePreview(
+                null, "rule", false, false, true, false, false,
+                false, 2, 2, false,
+                "CN", "zh-CN", "China Standard Time", false, false, false,
+                true, true, false, true, false, false,
+                [new BrowserPreview("Chrome", false, false, "未安装"), new BrowserPreview("Edge", false, false, "未安装"), new BrowserPreview("Firefox", false, null, null)],
+                null, now);
+            var choice = new Selection("", new("u", "JP-01"), Region: "JP");
+            var planReport = before.Compare(choice, now);
+            bool planOk = !planReport.IsPostApply && planReport.Groups.Length == 4 &&
+                planReport.ChangeCount > 0 && planReport.PendingCount == 0 &&
+                planReport.Groups.Select(g => g.Title).SequenceEqual(["网络与分流", "系统与地区", "代理设置", "浏览器保护"]);
+            var after = before with { FixedNode = "JP-01", TunEnabled = true, StrictRoute = true, Ipv6GlobalDisabled = true, Ipv6EnabledBindings = 0, Ipv6TotalBindings = 2, TimeZone = "Tokyo Standard Time" };
+            var postReport = before.Compare(choice, now, after);
+            bool postOk = postReport.IsPostApply &&
+                postReport.Groups[0].Rows.Single(r => r.Field == "TUN 接管").Status == "已变更" &&
+                postReport.Groups[0].Rows.Single(r => r.Field == "国外连接节点").Status == "待核实" &&
+                postReport.Groups[0].Rows.Single(r => r.Field == "网站连接方式").Status == "保持一致" &&
+                postReport.Groups[1].Rows.Single(r => r.Field == "国家或地区").Before == "中国 (CN)";
+            assert(planOk && postOk, "StatePreview before/target and before/actual comparison");
+        }
+
         // Batch 4: secureMain strips dangerous keys and sets dns.use-hosts=false while preserving valid integer tun.mtu; Validate rejects them.
         {
             var input = Samples.Input(0) with

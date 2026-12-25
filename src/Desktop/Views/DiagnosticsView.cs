@@ -349,7 +349,7 @@ public partial class MainWindow
         finally { busy = false; LogPanel.IsEnabled = Nav.IsEnabled = true; }
     }
     private async void CleanClick(object sender, RoutedEventArgs args) =>
-        await CleanPreview(() => MessageBox.Show(this, "永久删除预览清单中的样例文件？", "清理样例", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
+        await CleanPreview(() => AppDialog.Confirm(this, "永久删除预览清单中的样例文件？", "清理样例", DialogTone.Danger, "永久删除", "取消", dangerConfirm: true));
     private async Task CleanPreview(Func<bool> confirm)
     {
         if (busy || pendingCleanup == Guid.Empty || !confirm()) return;

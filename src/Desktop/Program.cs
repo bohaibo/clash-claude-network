@@ -115,8 +115,10 @@ internal static class Program
             if (HostProtocol.Live)
             {
                 if (args is ["--installed-health"]) return Upgrade.Healthy()?0:1;
-                if (args is ["--install-worker",var nonce,var process,var started] && int.TryParse(process,out int worker) && long.TryParse(started,out long birth))
-                    return Upgrade.Install(nonce,new(worker,birth)).GetAwaiter().GetResult();
+            if (args is ["--install-worker",var nonce,var process,var started,"--ui"] && int.TryParse(process,out int uiWorker) && long.TryParse(started,out long uiBirth))
+                    return Upgrade.InstallWithUi(nonce,new(uiWorker,uiBirth));
+            if (args is ["--install-worker",var nonce2,var process2,var started2] && int.TryParse(process2,out int worker2) && long.TryParse(started2,out long birth2))
+                    return Upgrade.Install(nonce2,new(worker2,birth2)).GetAwaiter().GetResult();
                 if (HostProtocol.Background(args) == "software") { Upgrade.Start(new LocalStore(AppContext.BaseDirectory)); return 0; }
             }
             bool smoke = args is ["--window-check"];
@@ -141,7 +143,7 @@ internal static class Program
                 if (smoke) data.Save("window-failure.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { Kind=e.Exception.GetType().Name, e.Exception.StackTrace }));
                 data.Log(EventCode.Failure);
                 e.Handled = true;
-                if (normal) MessageBox.Show("窗口运行异常，已停止。请查看 .local 中的事件记录。", "网络配置中心");
+                if (normal) AppDialog.Info(null, "窗口运行异常，已停止。请查看 .local 中的事件记录。", "网络配置中心", DialogTone.Danger);
                 app.Shutdown(1);
             };
             data.Log(EventCode.Open);

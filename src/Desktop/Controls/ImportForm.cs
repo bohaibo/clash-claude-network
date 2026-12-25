@@ -194,15 +194,15 @@ internal sealed partial class SelectionForm
         if (pending == null) return;
         var summary = pending;
         bool hasGroupEdits = summary.Added + summary.Updated > 0;
-        if (partialApply && MessageBox.Show(owner,
+        if (partialApply && !AppDialog.Confirm(owner,
                 "主配置仅部分完成。是否仍继续处理导入来源记录" + (hasGroupEdits ? "和直连分组？" : "？"),
-                "确认继续", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                "确认继续", DialogTone.Warning, "继续处理", "跳过"))
         {
             return;
         }
-        bool saveGroups = hasGroupEdits && MessageBox.Show(owner,
+        bool saveGroups = hasGroupEdits && AppDialog.Confirm(owner,
             $"已完成导入，含新增 {summary.Added} 组 / 更新 {summary.Updated} 组直连分组（启用 {summary.Enabled} 组）。另保存这些直连分组并更新托管规则？",
-            "直连分组", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            "直连分组", DialogTone.Question, "保存分组", "暂不保存");
 
         pending = null;
         var before = local!.Load();
@@ -233,13 +233,13 @@ internal sealed partial class SelectionForm
                     if (code == 14)
                     {
                         pendingBypassSave = null;
-                        MessageBox.Show(owner, "已保存分组，部分连接清理或 DNS 刷新未确认。");
+                        AppDialog.Info(owner, "已保存分组，部分连接清理或 DNS 刷新未确认。", "直连分组", DialogTone.Warning);
                         return true;
                     }
                     if (code != 0)
                     {
                         importNote.Text = "直连分组暂未保存，已保留在当前会话中，可稍后重试。";
-                        MessageBox.Show(owner, "直连分组保存未完成，待保存的分组仍保留在当前会话中，请稍后重试或打开「临时直连」页保存。");
+                        AppDialog.Info(owner, "直连分组保存未完成，待保存的分组仍保留在当前会话中，请稍后重试或打开「临时直连」页保存。", "直连分组", DialogTone.Warning);
                         return false;
                     }
                 }
@@ -247,7 +247,7 @@ internal sealed partial class SelectionForm
                 {
                     var result = await Task.Run(() => local.Save(job.Revision, job.Groups));
                     if (result.Cleanup is { Complete: false })
-                        MessageBox.Show(owner, "已保存分组，连接清理或 DNS 刷新未确认。");
+                        AppDialog.Info(owner, "已保存分组，连接清理或 DNS 刷新未确认。", "直连分组", DialogTone.Warning);
                 }
                 pendingBypassSave = null;
                 return true;
@@ -255,9 +255,9 @@ internal sealed partial class SelectionForm
             catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
                 importNote.Text = "已取消管理员授权，直连分组暂未保存（已保留在当前会话中）。";
-                if (MessageBox.Show(owner,
+                if (AppDialog.Confirm(owner,
                         "已取消管理员授权，直连分组暂未保存。\n待保存的分组仍保留在当前会话中，是否立即重试保存？",
-                        "直连分组", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) == MessageBoxResult.Yes)
+                        "直连分组", DialogTone.Info, "立即重试", "稍后处理"))
                     continue;
                 return false;
             }

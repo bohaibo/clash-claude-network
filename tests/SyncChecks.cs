@@ -362,8 +362,9 @@ static partial class MaintenanceChecks
         Check(File.ReadAllText(program) == "previous" && new Journal(local.Root).Pending("app") == null &&
             File.ReadAllText(Path.Combine(local.Root, "user-data")) == "retained", "U02 file rollback and data retention");
         var ok = new PortableFiles(home, () => true, () => File.ReadAllText(program) == "synthetic fixture");
-        app.Install(local.Root, "v3.1.0", zip, Sign("v3.1.0"), key.ExportSubjectPublicKeyInfo(), ok);
-        Check(File.ReadAllText(program) == "synthetic fixture", "U02 file activation");
+        var progressStages = new List<string>();
+        app.Install(local.Root, "v3.1.0", zip, Sign("v3.1.0"), key.ExportSubjectPublicKeyInfo(), ok, p => progressStages.Add(p.Stage));
+        Check(File.ReadAllText(program) == "synthetic fixture" && progressStages.SequenceEqual(["verify", "extract", "commit"]), "U02 file activation and progress");
         File.WriteAllText(Path.Combine(home, "not-in-package.txt"), "not approved");
         using (var pkg = new System.IO.Compression.ZipArchive(new MemoryStream(ok.Package())))
             Check(pkg.Entries.Count == 10 && pkg.Entries.All(e => !e.FullName.StartsWith(".") && !e.FullName.Contains("not-in-package")), "V1-0101 clean portable");

@@ -151,13 +151,13 @@ public sealed partial class SnapshotVault
         return new(id,data.Approval,Steps(point,data.Targets).Select(x=>x.Step).ToArray(),point.SystemRecorded);
     }
 
-    public RestoreResult Execute(string id,string confirmed,string approval,IRestoreTarget adapter)
+    public RestoreResult Execute(string id,string confirmed,string approval,IRestoreTarget adapter,Action<Step,int,int>? progress=null)
     {
         using var lease=store.Acquire();
         Require(id==confirmed);
         var (point,data)=Prepare(id,adapter);
         Require(approval==data.Approval,"Stale preview");
-        return Start(point,data,adapter);
+        return Start(point,data,adapter,progress);
     }
 
     // Called only from RecoverGuard while its exclusive operation lease is held.
@@ -173,35 +173,35 @@ public sealed partial class SnapshotVault
         return Start(point,data,adapter).Complete;
     }
 
-    private RestoreResult Start(Verified point,Intent data,IRestoreTarget adapter)
+    private RestoreResult Start(Verified point,Intent data,IRestoreTarget adapter,Action<Step,int,int>? progress=null)
     {
         var id=point.Id;
         var bytes=JsonSerializer.SerializeToUtf8Bytes(data);
         var path=Child(Root,"restore-"+Guid.NewGuid().ToString("N")+".json");
         Atomic(path,bytes,false);
         Save(Pending,new {snapshot=Point(id),intent=Path.GetFileName(path),sha256=Hash(bytes),next=0,checkpoint=Digest(new {data.Approval,next=0})},false);
-        return Continue(point,data,Read(Pending),adapter);
+        return Continue(point,data,Read(Pending),adapter,progress);
     }
 
-    public RestoreResult Resume(string confirmed,IRestoreTarget adapter)
+    public RestoreResult Resume(string confirmed,IRestoreTarget adapter,Action<Step,int,int>? progress=null)
     {
         using var lease=store.Acquire();
         ClearForRestore();
-        return ResumeLocked(confirmed,adapter);
+        return ResumeLocked(confirmed,adapter,progress);
     }
-    private RestoreResult ResumeLocked(string confirmed,IRestoreTarget adapter)
+    private RestoreResult ResumeLocked(string confirmed,IRestoreTarget adapter,Action<Step,int,int>? progress=null)
     {
-        var progress=Read(Pending);
-        string id=Reference(progress.String("snapshot"));
+        var progressNode=Read(Pending);
+        string id=Reference(progressNode.String("snapshot"));
         Require(id==confirmed);
-        var file=Leaf(progress.String("intent"));
+        var file=Leaf(progressNode.String("intent"));
         Require(System.Text.RegularExpressions.Regex.IsMatch(file,@"\Arestore-[a-f0-9]{32}\.json\z"));
         byte[] bytes=File.ReadAllBytes(Child(Root,file));
-        Require(Hash(bytes)==progress.String("sha256"));
+        Require(Hash(bytes)==progressNode.String("sha256"));
         var data=JsonSerializer.Deserialize<Intent>(bytes)!;
         var point=VerifyCore(id);
         Require(data.Id==id && point.Fingerprint==data.SnapshotHash && data.PlanHash==PlanHash);
-        return Continue(point,data,progress,adapter);
+        return Continue(point,data,progressNode,adapter,progress);
     }
 
     private static void CheckInputs(Intent data,List<Change> steps,int next,IReadOnlyDictionary<string,byte[]> live)
@@ -222,7 +222,7 @@ public sealed partial class SnapshotVault
         }
     }
 
-    private RestoreResult Continue(Verified point, Intent data, JsonObject progress, IRestoreTarget adapter)
+    private RestoreResult Continue(Verified point, Intent data, JsonObject progress, IRestoreTarget adapter, Action<Step, int, int>? report = null)
     {
         var steps=Steps(point,data.Targets);
         int index=progress["next"]!.GetValue<int>();
@@ -231,6 +231,7 @@ public sealed partial class SnapshotVault
         for (;index<steps.Count;index++)
         {
             var change=steps[index];
+            report?.Invoke(change.Step, index + 1, steps.Count);
             using var timer=Diagnostics.Timings.Start(Root,Guid.ParseExact(progress.String("intent")[8..40],"N"),"restore","step."+(index+1));
             var live=adapter.ReadClient();
             CheckInputs(data,steps,index,live);

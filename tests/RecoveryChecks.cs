@@ -296,8 +296,9 @@ internal static class RecoveryChecks
                 var data=Changed();
                 data.Fail=failure;
                 var p=v.Inspect(id,data);
-                var interrupted=v.Execute(id,id,p.Approval,data);
-                test(interrupted.Pending==failure && !interrupted.Complete,"I06 stop "+failure);
+                var reportedSteps=new List<(Step Step,int Num,int Total)>();
+                var interrupted=v.Execute(id,id,p.Approval,data,(step,num,total)=>reportedSteps.Add((step,num,total)));
+                test(interrupted.Pending==failure && !interrupted.Complete && reportedSteps.Count>0 && reportedSteps[0].Num==1 && reportedSteps[0].Total==p.Steps.Count,"I06 stop "+failure);
                 if(failure==Step.Write)
                     test(!data.Calls.Contains(Step.Remove) && !data.Calls.Contains(Step.ConfirmRuntime),"I06 no detach on partial write");
                 data.Fail=null;

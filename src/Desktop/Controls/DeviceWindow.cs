@@ -49,7 +49,7 @@ internal sealed partial class DeviceWindow : Window
         FontSize = 14;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        confirm = prompt => MessageBox.Show(this, prompt, Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        confirm = prompt => AppDialog.Confirm(this, prompt, Title, DialogTone.Warning, "确认继续", "取消");
         save = (file, text) =>
         {
             var dialog = new SaveFileDialog { FileName = file, OverwritePrompt = true };

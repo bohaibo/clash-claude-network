@@ -67,11 +67,11 @@ public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? 
         Need(Regex.IsMatch(uri.OriginalString, @"\Ahttps://raw\.githubusercontent\.com/Loyalsoldier/clash-rules/release/(direct|cncidr|private|lancidr)\.txt\z"));
         return Read(uri, u => u.OriginalString == uri.OriginalString, 4_000_000, 90, stop, 2);
     }
-    internal async Task<byte[]> Read(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts = 1)
-        => (await ReadCore(start, allow, max, seconds, stop, attempts, allowNotFound: false))!;
+    internal async Task<byte[]> Read(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts = 1, Action<long, long?>? progress = null)
+        => (await ReadCore(start, allow, max, seconds, stop, attempts, allowNotFound: false, progress: progress))!;
     internal Task<byte[]?> ReadOptional(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts = 1)
-        => ReadCore(start, allow, max, seconds, stop, attempts, allowNotFound: true);
-    async Task<byte[]?> ReadCore(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts, bool allowNotFound)
+        => ReadCore(start, allow, max, seconds, stop, attempts, allowNotFound: true, progress: null);
+    async Task<byte[]?> ReadCore(Uri start, Func<Uri, bool> allow, int max, int seconds, CancellationToken stop, int attempts, bool allowNotFound, Action<long, long?>? progress)
     {
         Need(port == null || port is > 0 and <= 65535);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -114,6 +114,7 @@ public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? 
                         using var stream = await reply.Content.ReadAsStreamAsync(streamBudget.Token).WaitAsync(streamBudget.Token);
                         using var result = new MemoryStream();
                         var buffer = new byte[16384];
+                        long lastReported = 0;
                         int n;
                         while (true)
                         {
@@ -123,8 +124,14 @@ public sealed class Downloads(int? port = null, Func<int?, HttpMessageHandler>? 
                             if (n == 0) break;
                             Need(result.Length + n <= max, "下载文件超出大小限制");
                             result.Write(buffer, 0, n);
+                            if (progress != null && result.Length - lastReported >= 65536)
+                            {
+                                lastReported = result.Length;
+                                progress(result.Length, size);
+                            }
                         }
                         Need(result.Length > 0 && (size == null || size == result.Length));
+                        progress?.Invoke(result.Length, size);
                         return result.ToArray();
                     }
                 }

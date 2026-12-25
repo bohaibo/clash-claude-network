@@ -26,6 +26,32 @@ internal sealed class ApplyReview : Window
         Background = Application.Current?.TryFindResource("AppBg") as System.Windows.Media.Brush ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF6, 0xF6, 0xF3));
         FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI");
         FontSize = 14;
+        var iconFont = Application.Current?.TryFindResource("IconFont") as System.Windows.Media.FontFamily ?? new System.Windows.Media.FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+        var headerRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+        headerRow.Children.Add(new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(10),
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF0, 0xEF, 0xEA)),
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD7, 0xD5, 0xCE)),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 12, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = "\uE713",
+                FontFamily = iconFont,
+                FontSize = 16,
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x18, 0x18, 0x1B)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        });
+        var headerTitles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        headerTitles.Children.Add(new TextBlock { Text = "配置变更预览", FontSize = 16.5, FontWeight = FontWeights.Bold, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x14, 0x14, 0x13)) });
+        headerTitles.Children.Add(new TextBlock { Text = "核对即将应用的节点、地区与系统设置，确认后才会弹出管理员授权", FontSize = 12.5, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x73, 0x72, 0x6B)), Margin = new Thickness(0, 2, 0, 0) });
+        headerRow.Children.Add(headerTitles);
         details.Text = description;
         details.LineHeight = 22;
         var card = new Border
@@ -37,11 +63,13 @@ internal sealed class ApplyReview : Window
             Padding = new Thickness(20, 16, 20, 16),
             Child = details
         };
-        var panel = new StackPanel { Margin = new Thickness(24) };
+        if (Application.Current?.TryFindResource("CardShadow") is System.Windows.Media.Effects.Effect shadow) card.Effect = shadow;
+        var panel = new StackPanel { Margin = new Thickness(22, 18, 22, 12) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         if (Application.Current?.TryFindResource("SecondaryButton") is Style sec) cancel.Style = sec;
         actions.Children.Add(cancel);
         actions.Children.Add(approve);
+        panel.Children.Add(headerRow);
         panel.Children.Add(card);
         if (impact != null && choice != null)
         {
@@ -62,9 +90,20 @@ internal sealed class ApplyReview : Window
             });
         }
         panel.Children.Add(consent);
-        panel.Children.Add(actions);
+        var footer = new Border
+        {
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFB, 0xFB, 0xF9)),
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE7, 0xE6, 0xE0)),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(22, 12, 22, 14),
+            Child = actions
+        };
         MaxHeight = SystemParameters.WorkArea.Height * .92;
-        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var root = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
+        root.Children.Add(new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content = root;
         consent.Checked += (_, _) => approve.IsEnabled = true;
         consent.Unchecked += (_, _) => approve.IsEnabled = false;
         approve.Click += (_, _) => { if (consent.IsChecked == true) DialogResult = true; };

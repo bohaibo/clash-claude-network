@@ -227,6 +227,185 @@ public static class WindowsHost
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
+    static (int? Enabled, int? Total, bool? FirewallBlock) ReadAdapterAndFirewallSummary()
+    {
+        Need(HostProtocol.Live);
+        try
+        {
+            const string script = """
+                $ErrorActionPreference='SilentlyContinue'
+                $en=-1; $tot=-1; $fw=-1
+                try {
+                  $rows=@(Get-NetAdapterBinding -IncludeHidden -AllBindings -ComponentID ms_tcpip6 -ErrorAction Stop)
+                  if($rows.Count -and @($rows | Where-Object { $_.Enabled -isnot [bool] }).Count -eq 0){
+                    $en=@($rows | Where-Object Enabled).Count
+                    $tot=$rows.Count
+                  }
+                } catch {}
+                try {
+                  $prof=@(Get-NetFirewallProfile -ErrorAction Stop)
+                  if($prof.Count -eq 3){
+                    $fw=if(@($prof | Where-Object { $_.DefaultOutboundAction.ToString() -ne 'Block' }).Count -eq 0){1}else{0}
+                  }
+                } catch {}
+                Write-Output "$en|$tot|$fw"
+                """;
+            var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                WorkingDirectory = Environment.SystemDirectory,
+                ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", script }
+            };
+            info.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules");
+            using var child = System.Diagnostics.Process.Start(info)!;
+            var text = child.StandardOutput.ReadToEnd();
+            if (!child.WaitForExit(5000)) { child.Kill(true); return (null, null, null); }
+            var parts = text.Trim().Split('|');
+            if (parts.Length != 3) return (null, null, null);
+            int? enabled = int.TryParse(parts[0], out var e) && e >= 0 ? e : null;
+            int? total = int.TryParse(parts[1], out var t) && t >= 0 ? t : null;
+            bool? fwBlock = parts[2] switch { "1" => true, "0" => false, _ => null };
+            return (enabled, total, fwBlock);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return (null, null, null); }
+    }
+    public static StatePreview ReadStatePreview()
+    {
+        Need(HostProtocol.Live);
+        static bool? ReadRegDwordEquals(Microsoft.Win32.RegistryKey hive, string subKey, string name, int expected, bool missingMeansFalse = false)
+        {
+            try
+            {
+                using var key = hive.OpenSubKey(subKey);
+                var val = key?.GetValue(name);
+                if (val == null) return missingMeansFalse ? false : null;
+                return Convert.ToInt32(val, System.Globalization.CultureInfo.InvariantCulture) == expected;
+            }
+            catch { return null; }
+        }
+        static string? ReadRegString(Microsoft.Win32.RegistryKey hive, string subKey, string name)
+        {
+            try
+            {
+                using var key = hive.OpenSubKey(subKey);
+                return key?.GetValue(name) as string;
+            }
+            catch { return null; }
+        }
+        static bool? ReadAppProxy(string file)
+        {
+            try
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                var path = Files.Child(home, file);
+                return ApplyImpact.AppProxy(file, Files.Exists(path) ? LocalFile.Read(path, 4 * 1024 * 1024) : null);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { return null; }
+        }
+
+        string? fixedNode = null, routingMode = null;
+        bool? tunEnabled = null, strictRoute = null, dnsEnabled = null, dnsFilter = null, dnsProtection = null;
+        try
+        {
+            var yamlPath = Files.Child(WindowsClient.DefaultRoot, "clash-verge.yaml");
+            if (File.Exists(yamlPath))
+            {
+                var cfg = YamlCodec.Load(Files.Text(File.ReadAllBytes(yamlPath)));
+                fixedNode = ApplyImpact.FixedNode(cfg);
+                routingMode = cfg.Str("mode");
+                var tun = cfg.Obj("tun");
+                tunEnabled = tun["enable"]?.GetValue<bool>();
+                strictRoute = tun["strict-route"]?.GetValue<bool>();
+                var dns = cfg.Obj("dns");
+                dnsEnabled = dns["enable"]?.GetValue<bool>();
+                var nameservers = dns["nameserver"] is System.Text.Json.Nodes.JsonArray ns
+                    ? ns.Select(x => x?.ToString() ?? "").Where(s => s.Length > 0).ToArray() : [];
+                dnsFilter = nameservers.Length > 0 && nameservers.All(s =>
+                    s.Contains("disable-qtype-64=true", StringComparison.OrdinalIgnoreCase) &&
+                    s.Contains("disable-qtype-65=true", StringComparison.OrdinalIgnoreCase));
+                var hijack = tun["dns-hijack"] is System.Text.Json.Nodes.JsonArray hj
+                    ? hj.Select(x => x?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
+                dnsProtection = dnsEnabled == true &&
+                                dns["ipv6"]?.GetValue<bool>() == false &&
+                                string.Equals(dns.Str("enhanced-mode"), "fake-ip", StringComparison.OrdinalIgnoreCase) &&
+                                tunEnabled == true &&
+                                strictRoute == true &&
+                                hijack.Contains("any:53") && hijack.Contains("tcp://any:53");
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+
+        var (enabledBindings, totalBindings, fwBlock) = ReadAdapterAndFirewallSummary();
+        bool? ipv6Disabled = ReadRegDwordEquals(Microsoft.Win32.Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters", "DisabledComponents", 255, missingMeansFalse: true);
+        string? tz = null;
+        try { tz = TimeZoneInfo.Local.Id; } catch { }
+        string? culture = ReadRegString(Microsoft.Win32.Registry.CurrentUser, @"Control Panel\International", "LocaleName");
+        string? country = ReadRegString(Microsoft.Win32.Registry.CurrentUser, @"Control Panel\International\Geo", "Name");
+        bool? locDisabled = ReadRegDwordEquals(Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation", 1, missingMeansFalse: true);
+        bool? autoTzDisabled = ReadRegDwordEquals(Microsoft.Win32.Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Services\tzautoupdate", "Start", 4);
+        bool? w32Disabled = ReadRegDwordEquals(Microsoft.Win32.Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Services\W32Time", "Start", 4);
+        string? w32Type = ReadRegString(Microsoft.Win32.Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", "Type");
+        bool? autoTimeDisabled = (w32Disabled == null && w32Type == null) ? null
+            : (w32Disabled == true && string.Equals(w32Type, "NoSync", StringComparison.OrdinalIgnoreCase));
+
+        bool? manualProxy = ReadRegDwordEquals(Microsoft.Win32.Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", "ProxyEnable", 1, missingMeansFalse: true);
+        bool? proxyEntries = null;
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+            string? server = k?.GetValue("ProxyServer") as string;
+            string? pac = k?.GetValue("AutoConfigURL") as string;
+            proxyEntries = !string.IsNullOrWhiteSpace(server) || !string.IsNullOrWhiteSpace(pac);
+        }
+        catch { }
+
+        bool? envProxy = null;
+        try
+        {
+            bool found = false;
+            foreach (var scope in new[] { EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine })
+                foreach (var name in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" })
+                    if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name, scope))) found = true;
+            envProxy = found;
+        }
+        catch { }
+
+        BrowserPreview[] browsers = [];
+        try
+        {
+            browsers = BrowserRecords().Select(r => new BrowserPreview(
+                r.Browser,
+                r.Policy,
+                r.Browser == "Firefox" ? null : (r.Requested || r.Installation == "installed"),
+                r.Browser == "Firefox" ? null : (r.Installation switch
+                {
+                    "installed" => "已安装",
+                    "disabled" => "已停用",
+                    "partial" => $"仅 {r.Installed}/{r.Profiles}",
+                    "no_profiles" => "无用户目录",
+                    "missing" => "未安装",
+                    _ => "待核实"
+                }))).ToArray();
+        }
+        catch { }
+
+        string? baseline = null;
+        try
+        {
+            var store = new LocalStore(AppContext.BaseDirectory);
+            baseline = new SnapshotVault(store, OwnerOf(WindowsClient.DefaultRoot)).Default();
+        }
+        catch { }
+
+        return new StatePreview(
+            fixedNode, routingMode, tunEnabled, strictRoute, dnsEnabled, dnsFilter, dnsProtection,
+            ipv6Disabled, enabledBindings, totalBindings, fwBlock,
+            country, culture, tz, locDisabled, autoTzDisabled, autoTimeDisabled,
+            manualProxy, proxyEntries, envProxy,
+            ReadAppProxy(".gitconfig"), ReadAppProxy(".npmrc"), ReadAppProxy(".docker/config.json"),
+            browsers, baseline, DateTimeOffset.UtcNow);
+    }
     public static ApplyImpact ReviewApply(string expected)
     {
         var image = ReadSources();

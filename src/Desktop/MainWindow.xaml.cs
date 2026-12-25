@@ -342,8 +342,7 @@ public partial class MainWindow : Window
                 return;
             }
             if (liveWorkspace.HasUnsavedBypassDrafts &&
-                MessageBox.Show(this, "临时直连有未保存的修改，确定关闭窗口并放弃修改吗？", Title,
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                !AppDialog.Confirm(this, "临时直连有未保存的修改，确定关闭窗口并放弃修改吗？", Title, DialogTone.Question, "放弃并关闭", "继续编辑"))
             {
                 e.Cancel = true;
                 return;
@@ -407,6 +406,7 @@ public partial class MainWindow : Window
     {
         if (runningCheck) return;
         runningCheck = true;
+        UiMotion.SuppressProgressAnimation = true;
         await SelectionForm.Verify(data,this);
         await DeviceWindow.Verify(this,data);
         await LiveWorkspace.Verify(this,data);

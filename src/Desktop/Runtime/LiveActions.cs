@@ -73,7 +73,7 @@ internal static class LiveActions
             }
             if (unresolvedGuard)
                 return new(0, "", "检测到未清理的看护或防火墙保护记录",
-                    "上次配置或重配可能异常中断，已暂停修改操作。请等待约 3 分钟让后台看护自动回滚，或前往「帮助与排错 → 运行日志」查看异常记录。");
+                    "上次配置或重配可能异常中断，已暂停修改操作。请等待约 3 分钟让后台看护自动回滚，或前往「帮助与排错 → 高级工具」导出脱敏诊断包查看状态。");
             return null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -188,14 +188,15 @@ internal static class LiveActions
                 label += $" · 每 {schedule.Days} 天 {schedule.Time}";
             }
             if (!confirm(label)) return 3;
-            if (i == 14) { await Task.Run(() => Upgrade.Start(new LocalStore(AppContext.BaseDirectory))); return 0; }
+            if (i == 14) { await Task.Run(() => Upgrade.Start(new LocalStore(AppContext.BaseDirectory), interactive: owner != null)); return 0; }
             var schedReq = new HostMessage(HostMode.Schedule, Identity.Current(),
                 Schedule: i == 13 ? new("manual") : Schedule.FromFields(first, second));
             try
             {
                 if (dock == null) return (await Task.Run(() => Broker.Send(schedReq, default))).Code;
                 return await dock.Track(journalRoot: new LocalStore(AppContext.BaseDirectory).Root, true,
-                    ready => Task.Run(async () => (await Broker.Send(schedReq, default, ready)).Code));
+                    ready => Task.Run(async () => (await Broker.Send(schedReq, default, ready)).Code),
+                    taskLabel: i == 13 ? "停用定时更新" : "保存定时设置");
             }
             catch (Win32Exception e) when (e.NativeErrorCode == 1223) { return 3; }
         }
@@ -227,9 +228,9 @@ internal static class LiveActions
                 bool onlyExpired = choice != null && form?.Matches(first, choice) == true &&
                     impact.ReadAt <= latest.ReadAt && latest.ReadAt - impact.ReadAt > TimeSpan.FromSeconds(30) &&
                     (latest with { ReadAt = impact.ReadAt }) == impact;
-                MessageBox.Show(owner, onlyExpired
+                AppDialog.Info(owner, onlyExpired
                     ? "配置预览已超过 30 秒有效期，请重新点击「开始一键配置」确认。"
-                    : "配置或来源已变更，请重新打开预览并确认。");
+                    : "配置或来源已变更，请重新打开预览并确认。", "配置预览", DialogTone.Warning);
                 return 3;
             }
         }
@@ -243,7 +244,9 @@ internal static class LiveActions
             {
                 if (dock == null) return (await Task.Run(() => Broker.Send(request, default))).Code;
                 return await dock.Track(journalRoot: new LocalStore(AppContext.BaseDirectory).Root, request.NeedsAdmin(),
-                    ready => Task.Run(async () => (await Broker.Send(request, default, ready)).Code), applying: request.Action?.Action == Operation.Apply);
+                    ready => Task.Run(async () => (await Broker.Send(request, default, ready)).Code),
+                    applying: request.Action?.Action == Operation.Apply,
+                    taskLabel: label);
             }
             int status = await Submit(msg);
             if (status != 9 || i != 8 || first.Length != 0) return status;
@@ -458,8 +461,7 @@ internal static class LiveActions
                 try
                 {
                     snapshots = new SnapshotPicker(WindowsHost.Snapshots, WindowsHost.DeleteSnapshot,
-                        id => MessageBox.Show(window, "永久删除快照 " + id + "？", "删除快照",
-                            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes,
+                        id => AppDialog.Confirm(window, "永久删除快照 " + id + "？", "删除快照", DialogTone.Danger, "永久删除", "取消", dangerConfirm: true),
                         compactHeight: true);
                     panel.Children.Insert(3, snapshots);
                 }
@@ -487,21 +489,22 @@ internal static class LiveActions
                 int i = list.SelectedIndex + 1;
                 if (i == 12) { var saved = updates.Read(); first.Text = saved.Time; second.Text = saved.Days.ToString(); }
                 var fields = i == 1 ? form.Read() : (i == 2 ? snapshots!.RestoreId : first.Text, (Selection?)null);
-                int code = await Execute(i, fields.Item1, second.Text, label => MessageBox.Show(window, label + "\n确认在本机执行？",
-                    "确认操作", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes, fields.Item2, revision, window, form, dock);
+                int code = await Execute(i, fields.Item1, second.Text, label => AppDialog.Confirm(window, label + "\n确认在本机执行？",
+                    "确认操作", DialogTone.Warning, "确认继续", "取消"), fields.Item2, revision, window, form, dock);
                 if (i == 1 && code is 0 or 4 or 12 or 13)
                 {
                     try { await form.FinishImport(window, fields.Item1); }
-                    catch { MessageBox.Show(window, "节点已应用，导入来源记录或直连分组保存未完成。"); }
+                    catch { AppDialog.Info(window, "节点已应用，导入来源记录或直连分组保存未完成。", "网络配置中心", DialogTone.Warning); }
                     form.Reset(); list.SelectedIndex = -1; list.SelectedIndex = 0;
                 }
                 if (i == 8 && code is 0 or 6) updates.Load(store.Root, false);
-                MessageBox.Show(window, i == 14 && code == 0 ? "即将退出并检查签名更新。" : Result(code));
+                AppDialog.Info(window, i == 14 && code == 0 ? "即将退出并打开更新进度窗口。" : Result(code),
+                    "网络配置中心", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
                 if (i == 14 && code == 0) { panel.IsEnabled = true; window.Close(); owner.Close(); }
             }
             catch (Exception error) {
                 Program.RecordFailure(store, "broker-failure.json", error);
-                MessageBox.Show(window, "无法完成操作，请检查输入、权限和事务记录。");
+                AppDialog.Info(window, "无法完成操作，请检查输入、权限和事务记录。", "网络配置中心", DialogTone.Danger);
             }
         }, async () => { RefreshRecovery(); if (window.IsVisible) await acceptance.Refresh(true); });
         return (window, list, run, note, first);

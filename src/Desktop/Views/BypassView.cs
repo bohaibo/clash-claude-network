@@ -75,13 +75,13 @@ public partial class MainWindow
         else if (action == "disable") list = list.Select(g => g with { Enabled = false }).ToList();
         else if (action == "delete" && selected != null)
         {
-            if (!smoke && !LiveGroups && MessageBox.Show(this, "删除已选的样例分组？", "临时直连", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!smoke && !LiveGroups && !AppDialog.Confirm(this, "删除已选的样例分组？", "临时直连", DialogTone.Warning, "删除", "取消", dangerConfirm: true)) return;
             list.Remove(selected);
             id = null;
         }
         else return;
-        if (LiveGroups && MessageBox.Show(this, (action switch { "delete" => "删除已选分组", "disable" => "关闭全部分组", _ => "保存直连分组" }) +
-            "并更新本机托管规则？受影响的连接可能中断。", "临时直连", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (LiveGroups && !AppDialog.Confirm(this, (action switch { "delete" => "删除已选分组", "disable" => "关闭全部分组", _ => "保存直连分组" }) +
+            "并更新本机托管规则？受影响的连接可能中断。", "临时直连", DialogTone.Warning, "确认继续", "取消")) return;
         busy = true;
         DirectPanel.IsEnabled = false;
         try

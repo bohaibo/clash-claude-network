@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using NetworkManager.Core;
 using NetworkManager.Core.Diagnostics;
+using NetworkManager.Core.Recovery;
 
 namespace NetworkManager;
 
@@ -22,6 +23,31 @@ internal static class JobDisplay
         ApplyStage.Acceptance => "执行网络验收",
         _ => throw new InvalidDataException()
     };
+
+    internal static string Label(Step step) => step switch
+    {
+        Step.RemoveSchedule => "移除定时规则更新任务",
+        Step.Firewall => "恢复防火墙规则与出站策略",
+        Step.WebRtc => "恢复浏览器 WebRTC 策略",
+        Step.Location => "恢复系统定位策略",
+        Step.RegionTime => "恢复国家、地区与自动校时",
+        Step.ServiceStartup => "恢复 Clash 服务启动方式",
+        Step.Ipv6 => "恢复系统与网卡 IPv6 设置",
+        Step.LegacyRegion => "恢复系统时区与区域格式",
+        Step.Languages => "恢复用户语言列表",
+        Step.Environment => "恢复代理环境变量",
+        Step.Proxy => "恢复 Windows 系统代理",
+        Step.WinHttp => "恢复 WinHTTP 代理",
+        Step.ApplicationProxies => "恢复 Git / npm / Docker 代理",
+        Step.StopClient => "安全停止客户端以写回文件",
+        Step.Write => "还原客户端配置文件",
+        Step.Remove => "清理托管生成文件",
+        Step.DisableBypass => "关闭全部临时直连分组",
+        Step.StartClient => "重启 Clash 客户端",
+        Step.ConfirmRuntime => "确认客户端与路由已恢复",
+        _ => "执行恢复步骤"
+    };
+
     internal static string Duration(TimeSpan span) => span.TotalSeconds < 60
         ? $"{Math.Max(0, (int)span.TotalSeconds)} 秒" : $"{(long)span.TotalMinutes} 分 {span.Seconds} 秒";
 
@@ -32,7 +58,7 @@ internal static class JobDisplay
         JobFailure.Validation => "输入或状态校验未通过",
         JobFailure.File => "文件或本地通信读写失败",
         JobFailure.Network => "网络请求失败",
-        JobFailure.Other => "执行异常，请查看错误日志",
+        JobFailure.Other => "执行异常，请稍后重试或检查恢复状态",
         _ => ""
     };
 
@@ -74,18 +100,39 @@ internal static class JobDisplay
         foreach (var row in events)
         {
             var at = DateTimeOffset.TryParse(row["at"]?.ToString(), out var time) && time >= job.Started ? time : (DateTimeOffset?)null;
-            if (row["type"]?.ToString() == "apply-step" && Enum.TryParse<ApplyStage>(row["stage"]?.ToString(), out var stage) && Enum.IsDefined(stage))
+            string? type = row["type"]?.ToString();
+            if (type == "apply-step" && Enum.TryParse<ApplyStage>(row["stage"]?.ToString(), out var stage) && Enum.IsDefined(stage))
             {
-                if (rows.Count > 0) rows[^1] = rows[^1] with { End = at, Status = "passed" };
+                if (rows.Count > 0 && rows[^1].Status == "running") rows[^1] = rows[^1] with { End = at, Status = "passed" };
                 rows.Add(new(Label(stage), at, null, "running"));
             }
-            else if (row["type"]?.ToString() == "audit-step")
+            else if (type == "restore-step" && Enum.TryParse<Step>(row["step"]?.ToString(), out var restoreStep) && Enum.IsDefined(restoreStep))
+            {
+                string name = Label(restoreStep);
+                // Collapse consecutive file Write/Remove events into one clean row.
+                if (rows.Count > 0 && rows[^1].Name == name && restoreStep is Step.Write or Step.Remove) continue;
+                if (rows.Count > 0 && rows[^1].Status == "running") rows[^1] = rows[^1] with { End = at, Status = "passed" };
+                rows.Add(new(name, at, null, "running"));
+            }
+            else if (type == "job-step")
+            {
+                string? label = row["label"]?.ToString();
+                if (string.IsNullOrWhiteSpace(label)) continue;
+                if (rows.Count > 0 && rows[^1].Status == "running") rows[^1] = rows[^1] with { End = at, Status = "passed" };
+                rows.Add(new(label, at, null, "running"));
+            }
+            else if (type == "audit-step")
             {
                 Progress? step;
                 try { step = row.Deserialize<Progress>(); } catch (JsonException) { continue; }
                 if (step == null || step.Id != job.Id || !Enum.IsDefined(step.Stage) || step.Status is not ("running" or "failed" or "passed")) continue;
                 string name = Lab.Label(step.Stage);
-                if (step.Status == "running") rows.Add(new(name, at, null, "running"));
+                if (step.Status == "running")
+                {
+                    if (rows.Count > 0 && rows[^1].Status == "running" && rows[^1].Name != name)
+                        rows[^1] = rows[^1] with { End = at, Status = "passed" };
+                    rows.Add(new(name, at, null, "running"));
+                }
                 else if (rows.Count > 0 && rows[^1].Name == name)
                     rows[^1] = rows[^1] with { End = at, Status = step.Status };
                 else rows.Add(new(name, null, at, step.Status));

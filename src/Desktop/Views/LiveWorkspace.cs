@@ -28,7 +28,7 @@ internal sealed partial class LiveWorkspace : Grid
         new("临时直连", "让指定的局域网、国内网站或软件直连，不经过海外节点", "\uE8AB"),
         new("多设备同步", "手机扫码导入、免密码配置包分享，或一步同步 GitHub Gist", "\uE772"),
         new("快照与恢复", "随时保存当前设置，或一键恢复到首次配置前的状态", "\uE81C"),
-        new("帮助与排错", "软件更新、常见问题、运行日志与排错工具", "\uE897")
+        new("帮助与排错", "软件更新、常见问题与排错工具", "\uE897")
     ];
 
     readonly Window owner;
@@ -39,9 +39,9 @@ internal sealed partial class LiveWorkspace : Grid
     readonly Func<SourceChoices> readChoices;
     readonly Func<IReadOnlyList<SnapshotInfo>> readSnapshots;
     readonly Func<LiveActions.PendingAction?> readPending;
+    readonly Func<StatePreview> readStatePreview;
     readonly BypassService bypass;
     readonly Records liveLogs;
-    readonly Storage liveStorage;
     readonly Journal journal;
 
     readonly ListBox nav = new();
@@ -65,6 +65,9 @@ internal sealed partial class LiveWorkspace : Grid
     readonly UIElement[] pages;
 
     // Setup page state
+    readonly StateComparisonCard comparisonCard = new();
+    StatePreview? latestStatePreview;
+    int previewLoadGen;
     readonly System.Windows.Controls.Primitives.UniformGrid statusTilesGrid = new() { Columns = 4, Margin = new Thickness(0, 0, 0, 14) };
     (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileNode;
     (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileDrift;
@@ -147,26 +150,8 @@ internal sealed partial class LiveWorkspace : Grid
     readonly Button disableScheduleBtn = new() { Content = "停用定时更新" };
     readonly TextBlock rulesNotice = new();
 
-    // Logs page state
-    readonly ComboBox logMode = new();
-    readonly ComboBox recordList = new() { Visibility = Visibility.Collapsed };
-    readonly Button exportDiagBtn = new() { Content = "导出脱敏诊断包", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 6, 12, 6), VerticalAlignment = VerticalAlignment.Center };
-    readonly WrapPanel cleanRow = new() { Visibility = Visibility.Collapsed };
-    readonly ComboBox cleanType = new() { Width = 136 };
-    readonly ComboBox cleanAge = new() { Width = 104 };
-    readonly Button cleanScanBtn = new() { Content = "预览可清理文件" };
-    readonly Button cleanConfirmBtn = new() { Content = "永久删除所选文件", IsEnabled = false };
-    readonly Expander routineExpander = new() { Header = "常规任务日志", Visibility = Visibility.Collapsed };
-    readonly TextBox routineText = new() { IsReadOnly = true, Height = 96, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
-    readonly TextBox logText = new() { IsReadOnly = true, Height = 230, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top, FontFamily = new FontFamily("Consolas, Microsoft YaHei UI") };
-    readonly TextBlock logNote = new();
-    readonly Button openLogDirBtn = new() { Content = "打开目录" };
-    Guid[] logRecords = [];
-    FolderKind? openLogKind, currentRecordKind;
-    string? openLogPathOverride;
-    Guid pendingCleanup;
-    int logGen;
-    int recordGen;
+    // Diagnostics export button (lives inside Help -> Advanced Tools)
+    readonly Button exportDiagBtn = new() { Content = "导出脱敏诊断包" };
 
     // Devices / Sync page state
     readonly TextBlock syncNotice = new();
@@ -211,7 +196,6 @@ internal sealed partial class LiveWorkspace : Grid
     int refreshGen;
     bool groupsLoaded;
     bool snapshotsLoaded;
-    bool logsLoaded;
 
     public bool IsBusy => busy || activeOps > 0 || (!fixture && setupForm.Importing);
     internal bool HasUnsavedBypassDrafts => bypassDirty;
@@ -229,7 +213,8 @@ internal sealed partial class LiveWorkspace : Grid
         Func<Task<LocalState>>? readAcceptance,
         Func<SourceChoices>? readChoices,
         Func<IReadOnlyList<SnapshotInfo>>? readSnapshots,
-        Func<LiveActions.PendingAction?>? readPending)
+        Func<LiveActions.PendingAction?>? readPending,
+        Func<StatePreview>? readStatePreview = null)
     {
         this.owner = owner;
         this.data = data;
@@ -239,9 +224,9 @@ internal sealed partial class LiveWorkspace : Grid
         this.readChoices = readChoices ?? WindowsHost.Choices;
         this.readSnapshots = readSnapshots ?? WindowsHost.Snapshots;
         this.readPending = readPending ?? (() => LiveActions.InspectPending(data.Root));
+        this.readStatePreview = readStatePreview ?? (() => HostProtocol.Live ? WindowsHost.ReadStatePreview() : StatePreview.Empty());
         bypass = new BypassService(data.Root);
         liveLogs = new Records(data.Root);
-        liveStorage = new Storage(data.Root, ProtectedRecordIds);
         journal = new Journal(data.Root);
         acceptanceView = new AcceptanceView(this.readAcceptance) { ShowRefreshButton = false };
 
@@ -259,9 +244,6 @@ internal sealed partial class LiveWorkspace : Grid
         ApplyStyle(readPolicyBtn, "SecondaryButton");
         ApplyStyle(saveSnapBtn, "SecondaryButton");
         ApplyStyle(disableScheduleBtn, "SecondaryButton");
-        ApplyStyle(openLogDirBtn, "SecondaryButton");
-        ApplyStyle(cleanScanBtn, "SecondaryButton");
-        ApplyStyle(cleanConfirmBtn, "DangerButton");
         ApplyStyle(removeGroupBtn, "DangerOutlineButton");
         ApplyStyle(disableAllBypassBtn, "SecondaryButton");
         ApplyStyle(discardDraftBtn, "SecondaryButton");
@@ -328,6 +310,7 @@ internal sealed partial class LiveWorkspace : Grid
             {
                 await RefreshHomeAndPendingAsync();
                 await LoadSourcesAsync(false);
+                _ = LoadStatePreviewAsync(autoExpand: false);
                 _ = CheckSoftwareAsync(false);
             };
         }
@@ -719,12 +702,12 @@ internal sealed partial class LiveWorkspace : Grid
             if (fixture) return;
             switch (nav.SelectedIndex)
             {
-                case 0: await LoadSourcesAsync(true); break;
+                case 0: await LoadSourcesAsync(true); await LoadStatePreviewAsync(autoExpand: false); break;
                 case 1: await acceptanceView.Refresh(true); await LoadRulesAsync(); break;
                 case 2: LoadGroups(); break;
                 case 3: await RefreshSyncAsync(); break;
                 case 4: await LoadSnapshotsAsync(); break;
-                case 5: await CheckSoftwareAsync(true); if (logsLoaded) await ReadLogsAsync(); break;
+                case 5: await CheckSoftwareAsync(true); break;
             }
         }
         finally
@@ -861,8 +844,6 @@ internal sealed partial class LiveWorkspace : Grid
         installReleaseBtn.IsEnabled = !value;
         exportZipBtn.IsEnabled = !value;
         selfCheckBtn.IsEnabled = !value;
-        cleanScanBtn.IsEnabled = !value;
-        cleanConfirmBtn.IsEnabled = !value && pendingCleanup != Guid.Empty;
         exportDiagBtn.IsEnabled = !value;
 
         syncAutoRules.IsEnabled = !value;
@@ -892,7 +873,7 @@ internal sealed partial class LiveWorkspace : Grid
     }
 
     bool ConfirmDialog(string prompt)
-        => MessageBox.Show(owner, prompt, "确认操作", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        => AppDialog.Confirm(owner, prompt, "确认操作", DialogTone.Warning, "确认继续", "取消");
 
     void LogBrokerFailure(Exception error)
     {
@@ -917,13 +898,21 @@ internal sealed partial class LiveWorkspace : Grid
         LivePlan? plan = null;
         LiveActions.PendingAction? pending = null;
         Dictionary<Topic, bool?> facts = new();
+        var sampleBefore = new StatePreview(
+            null, "rule", false, false, true, false, false,
+            false, 2, 2, false,
+            "CN", "zh-CN", "China Standard Time", false, false, false,
+            true, true, false, true, false, false,
+            [new BrowserPreview("Chrome", false, false, "未安装"), new BrowserPreview("Edge", false, false, "未安装"), new BrowserPreview("Firefox", false, null, null)],
+            null, DateTimeOffset.UtcNow);
         var ws = new LiveWorkspace(
             owner, temp, true,
             () => plan,
             () => Task.FromResult(new LocalState(plan != null, plan != null, DateTimeOffset.UtcNow, plan?.ConfiguredAt, "rev", false, [], facts, null)),
             () => new SourceChoices([], "rev", []),
             () => [],
-            () => pending);
+            () => pending,
+            () => sampleBefore);
         var host = new Window
         {
             Owner = owner,
@@ -942,6 +931,11 @@ internal sealed partial class LiveWorkspace : Grid
         {
             Require(ws.nav.Items.Count == 6, "nav count");
             Require(ws.nav.SelectedIndex == 0, "default setup page");
+            await ws.LoadStatePreviewAsync(autoExpand: false);
+            Require(!ws.comparisonCard.IsExpanded && ws.comparisonCard.CurrentReport?.Groups.Length == 4,
+                "comparison card collapsed by default with 4 groups");
+            AppDialog.Verify(owner, Require);
+            UpgradeWindow.Verify(owner, Require);
             for (int i = 0; i < Entries.Length; i++)
             {
                 ws.nav.SelectedIndex = i;
@@ -985,6 +979,12 @@ internal sealed partial class LiveWorkspace : Grid
             Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapsed when configured");
             ws.toggleSetupBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(ws.setupBody.Visibility == Visibility.Visible, "setupBody expands on toggle");
+            Require(ws.comparisonCard.IsExpanded, "comparison card auto-expands when expanding setup form");
+            var sampleAfter = sampleBefore with { FixedNode = "Tokyo-01", TunEnabled = true, StrictRoute = true, Ipv6GlobalDisabled = true, Ipv6EnabledBindings = 0, TimeZone = "Tokyo Standard Time" };
+            var postChoice = new Core.Configuration.Selection("", new("sub", "Tokyo-01"), Region: "JP");
+            ws.comparisonCard.Display(sampleBefore.Compare(postChoice, DateTimeOffset.UtcNow, sampleAfter), isPostApply: true);
+            Require(ws.comparisonCard.CurrentReport is { IsPostApply: true, ChangeCount: > 0 }, "post-apply before/after comparison renders changes");
+            ws.comparisonCard.SetExpanded(false, animate: false);
             ws.toggleSetupBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapses on toggle");
             Require(ws.heroTitle.Text.Contains("Tokyo-01"), "configured node shown");
@@ -1068,27 +1068,14 @@ internal sealed partial class LiveWorkspace : Grid
             File.Delete(Path.Combine(temp.Root, "direct-cleanup.json"));
             ws.RefreshPendingCleanupFlag();
 
-            var history = new JobHistory(temp.Root);
-            var failedJob = Guid.NewGuid();
-            var start = DateTimeOffset.UtcNow.AddSeconds(-12);
-            history.Begin(failedJob, Operation.Apply, start, true);
-            var folder = Path.Combine(new Records(temp.Root).Folder(FolderKind.Jobs), failedJob.ToString("N"));
-            var failedRecord = history.Load(failedJob) with
-            {
-                EndEvent = true, Exit = 1, Finished = start.AddSeconds(10), Failure = JobFailure.Access
-            };
-            File.WriteAllBytes(Path.Combine(folder, "job.json"), JsonSerializer.SerializeToUtf8Bytes(failedRecord));
-            File.AppendAllText(Path.Combine(folder, "events.jsonl"), JsonSerializer.Serialize(new
-                { type = "apply-step", stage = "Baseline", at = start.AddSeconds(2), secret = "fixture-private" }) + "\n");
-            File.WriteAllText(Path.Combine(folder, "console.log"), "fixture-private");
-            ws.logMode.SelectedIndex = 2;
-            ws.failedOnly.IsChecked = true;
-            await ws.ReadLogsAsync();
-            await ws.ShowSelectedLogRecordAsync();
-            Require(ws.logRecords.Contains(failedJob) && ws.safeSummary.Contains("一键配置") &&
-                ws.safeSummary.Contains("访问被拒绝") && ws.safeSummary.Contains("8 秒") &&
-                !ws.safeSummary.Contains("fixture-private") && ws.logText.Text.Contains("fixture-private"),
-                "failed job filter, duration and redacted copy");
+            // Verify Help page has update progress controls and no raw log viewer
+            ws.nav.SelectedIndex = 5;
+            host.UpdateLayout();
+            ws.ShowUpdateInlineProgress("正在下载测试", "步骤说明", 55, true);
+            Require(ws.updateProgressBox.Visibility == Visibility.Visible && ws.updateProgressPct.Text == "55%" && ws.updateProgressBar.Value == 55,
+                "help page inline update progress bar works");
+            ws.HideUpdateInlineProgress();
+            Require(ws.updateProgressBox.Visibility == Visibility.Collapsed, "help page inline update progress hides cleanly");
             Require(ws.ReadUpdateSummary().Contains("定时更新未启用"), "offline schedule summary");
             // Verify expanded InspectPending detection (upgrade-pending, restore-pending, guard-active)
             var pendDir = new LocalStore(Path.Combine(temp.Root, "pend-check"));

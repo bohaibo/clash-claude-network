@@ -146,13 +146,14 @@ internal sealed partial class LiveWorkspace
         {
             int code = await LiveActions.Execute(2, id, "", _ => ConfirmDialog(restoreSummary), owner: owner, dock: dock);
             if (code != 3) InvalidatePages();
-            MessageBox.Show(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code), "网络配置中心");
+            AppDialog.Info(owner, code == 0 ? "快照恢复已完成！\n\n请重启一次电脑，以使原始网络、IPv6 与区域设置完全恢复生效。" : LiveActions.Result(code),
+                "快照恢复", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
             await LoadSnapshotsAsync();
         }
         catch (Exception error)
         {
             LogBrokerFailure(error);
-            MessageBox.Show(owner, "无法完成恢复，请核对快照和恢复记录。", "网络配置中心");
+            AppDialog.Info(owner, "无法完成恢复，请核对快照和恢复记录。", "快照恢复", DialogTone.Danger);
         }
         finally
         {

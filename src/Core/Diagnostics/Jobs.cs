@@ -154,6 +154,16 @@ public sealed class JobHistory(string root)
         try { Write(id, new { type = "apply-step", stage = stage.ToString(), at = DateTimeOffset.UtcNow }); }
         catch (Exception e) when (e is not OutOfMemoryException) { /* Progress never controls deployment or recovery. */ }
     }
+    internal void ReportRestore(Guid id, Step step, int number, int total)
+    {
+        try { Write(id, new { type = "restore-step", step = step.ToString(), number, total, at = DateTimeOffset.UtcNow }); }
+        catch (Exception e) when (e is not OutOfMemoryException) { /* Progress never controls recovery. */ }
+    }
+    internal void ReportStep(Guid id, string label, int number, int total)
+    {
+        try { Write(id, new { type = "job-step", label, number, total, at = DateTimeOffset.UtcNow }); }
+        catch (Exception e) when (e is not OutOfMemoryException) { /* Progress never controls operations. */ }
+    }
     internal void Write(Guid id, object row)
     {
         Append(Files.Child(logs.Folder(FolderKind.Jobs), id.ToString("N")), row);
