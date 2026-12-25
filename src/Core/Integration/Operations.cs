@@ -109,17 +109,32 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
         var id = Guid.NewGuid();
         history.Begin(id, op, DateTimeOffset.UtcNow, role == WorkerRole.Administrator);
         bool success = false, cancelled = false;
+        var detail = JobDetail.None;
+        var failure = JobFailure.None;
         try
         {
+            using var heartbeat = history.KeepAlive(id);
             var result = await Dispatch();
             success = result.Completed;
+            failure = result.Publication?.Failure ?? JobFailure.None;
+            detail = result switch
+            {
+                { Publication.NeedsRecovery: true } => JobDetail.RecoveryPending,
+                { Publication: { Committed: true, ClientRestored: false } } => JobDetail.ClientRestart,
+                { Accepted: false } => JobDetail.AcceptanceFailed,
+                { Synced: false } => JobDetail.SyncFailed,
+                { Skipped: true } => JobDetail.Skipped,
+                { Reference: not null } when op == Operation.UpdateRules => JobDetail.NeedsReview,
+                _ => JobDetail.None
+            };
             return result;
         }
         catch (OperationCanceledException) { cancelled = true; throw; }
+        catch (Exception error) { failure = JobHistory.Classify(error); throw; }
         finally
         {
             // A logging fault after commit must never repeat the operation.
-            try { history.End(id, success, cancelled); } catch { store.Log(EventCode.Failure); }
+            try { history.End(id, success, cancelled, detail, failure); } catch { store.Log(EventCode.Failure); }
         }
         async Task<OperationResult> Dispatch()
         {

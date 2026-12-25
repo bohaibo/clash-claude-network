@@ -60,6 +60,18 @@ internal static class StaticAuditChecks
             history.Begin(j1, Operation.Snapshot, now, false);
             history.End(j1, success: false, cancelled: false);
             history.Begin(j2, Operation.Audit, now, false);
+            var stale = Guid.NewGuid();
+            history.Begin(stale, Operation.Apply, now.AddMinutes(-1), true);
+            var cursor = new Records(dir).Follow(stale);
+            var initial = cursor.Read().Length;
+            history.Report(stale, ApplyStage.Preflight);
+            assert(cursor.Read().Length == initial + 1 && cursor.Read().Length == initial + 1, "incremental journal consumes each line once");
+            history.Pulse(stale);
+            assert(history.Load(stale).Resolve(DateTimeOffset.UtcNow, _ => true) == JobState.Running, "heartbeat renews running job");
+            history.End(stale, true, false);
+            var ended = history.Load(stale);
+            history.Pulse(stale);
+            assert(history.Load(stale) == ended, "heartbeat never reopens a finished job");
             var loaded1 = history.Load(j1);
             var loaded2 = history.Load(j2);
             var obs1 = new Observation(j1, loaded1.Worker, false, false, false, true, false, false, true, false);

@@ -744,6 +744,8 @@ internal sealed partial class LiveWorkspace : Grid
             if (gen != refreshGen) return;
         }
 
+        var updates = plan == null ? null : await Task.Run(ReadUpdateSummary);
+        if (gen != refreshGen) return;
         currentPending = pending;
         pendingBanner.Visibility = pending != null ? Visibility.Visible : Visibility.Collapsed;
         if (pending != null)
@@ -763,9 +765,42 @@ internal sealed partial class LiveWorkspace : Grid
         }
 
         RenderHero(plan, state, pending);
+        if (updates != null)
+        {
+            if (state?.Last is { } last)
+            {
+                string outcome = state.Stale || last.Simulated || last.Revision != state.Revision || last.At < state.AppliedAt
+                    ? "待核实" : last.Coverage() != Coverage.Full ? "非完整验收" :
+                        last.Passed(state.Revision, Audit.Version, false) ? "通过" : "未通过";
+                heroMeta.Children.Add(Pill($"最近验收 {last.At.LocalDateTime:MM-dd HH:mm} · {outcome}", "#F8FAFC", "#475569", "#E4EAF2"));
+            }
+            else heroMeta.Children.Add(Pill("暂无可核实的验收记录", "#F8FAFC", "#475569", "#E4EAF2"));
+            foreach (string text in updates) heroMeta.Children.Add(Pill(text, "#F8FAFC", "#475569", "#E4EAF2"));
+        }
         UpdateApplyEnabled();
         UpdateActionButtons();
         UpdateFooterStatus();
+    }
+
+    string[] ReadUpdateSummary()
+    {
+        var items = new List<string>();
+        try
+        {
+            if (RuleJob.PendingReview(data.Root) != null) items.Add("规则变更待审核");
+            items.Add(RuleJob.Last(data.Root)?.At is { } at ? $"上次规则检查 {at.LocalDateTime:MM-dd HH:mm}" : "暂无规则检查时间");
+        }
+        catch { items.Add("规则记录待核实"); }
+        try
+        {
+            var (cfg, registered, exists, next) = fixture
+                ? (Schedule.Load(data.Root), false, false, (DateTime?)null)
+                : WindowsHost.ReadScheduleStatus();
+            items.Add(registered ? next is { } time ? $"下次更新 {time:MM-dd HH:mm}" : "下次更新时间待核实"
+                : exists && cfg.Mode == "scheduled" ? "定时更新待重新保存" : "定时更新未启用");
+        }
+        catch { items.Add("定时状态待核实"); }
+        return items.ToArray();
     }
 
     void UpdateActionButtons()
@@ -813,12 +848,14 @@ internal sealed partial class LiveWorkspace : Grid
         {
             if (showDock)
             {
+                dock.Reset();
                 dockCard.Visibility = Visibility.Visible;
                 dismissDockBtn.Visibility = Visibility.Collapsed;
             }
         }
         else if (dockCard.Visibility == Visibility.Visible)
         {
+            if (dock.Visibility == Visibility.Collapsed) dockCard.Visibility = Visibility.Collapsed;
             dismissDockBtn.Visibility = Visibility.Visible;
         }
     }
@@ -981,6 +1018,28 @@ internal sealed partial class LiveWorkspace : Grid
             File.Delete(Path.Combine(temp.Root, "direct-cleanup.json"));
             ws.RefreshPendingCleanupFlag();
 
+            var history = new JobHistory(temp.Root);
+            var failedJob = Guid.NewGuid();
+            var start = DateTimeOffset.UtcNow.AddSeconds(-12);
+            history.Begin(failedJob, Operation.Apply, start, true);
+            var folder = Path.Combine(new Records(temp.Root).Folder(FolderKind.Jobs), failedJob.ToString("N"));
+            var failedRecord = history.Load(failedJob) with
+            {
+                EndEvent = true, Exit = 1, Finished = start.AddSeconds(10), Failure = JobFailure.Access
+            };
+            File.WriteAllBytes(Path.Combine(folder, "job.json"), JsonSerializer.SerializeToUtf8Bytes(failedRecord));
+            File.AppendAllText(Path.Combine(folder, "events.jsonl"), JsonSerializer.Serialize(new
+                { type = "apply-step", stage = "Baseline", at = start.AddSeconds(2), secret = "fixture-private" }) + "\n");
+            File.WriteAllText(Path.Combine(folder, "console.log"), "fixture-private");
+            ws.logMode.SelectedIndex = 2;
+            ws.failedOnly.IsChecked = true;
+            await ws.ReadLogsAsync();
+            await ws.ShowSelectedLogRecordAsync();
+            Require(ws.logRecords.Contains(failedJob) && ws.safeSummary.Contains("一键配置") &&
+                ws.safeSummary.Contains("访问被拒绝") && ws.safeSummary.Contains("8 秒") &&
+                !ws.safeSummary.Contains("fixture-private") && ws.logText.Text.Contains("fixture-private"),
+                "failed job filter, duration and redacted copy");
+            Require(ws.ReadUpdateSummary().Contains("定时更新未启用"), "offline schedule summary");
             // Verify expanded InspectPending detection (upgrade-pending, restore-pending, guard-active)
             var pendDir = new LocalStore(Path.Combine(temp.Root, "pend-check"));
             File.WriteAllText(Path.Combine(pendDir.Root, "upgrade-pending.json"), "{\"Id\":\"" + Guid.NewGuid().ToString() + "\",\"Hash\":\"" + new string('a', 64) + "\"}");

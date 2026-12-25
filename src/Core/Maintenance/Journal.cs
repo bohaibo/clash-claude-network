@@ -207,8 +207,9 @@ public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, Cancellat
         {
             var prior = Files.Read(ticket).Deserialize<Approval>()!;
             var document = File.ReadAllBytes(summary);
-            Need(prior.Id.Length == 64 && prior.Id.All(char.IsAsciiHexDigitLower) && prior.Summary == Files.Hash(document));
-            return (prior.Id, Files.Json(document)["reviews"]!.Deserialize<Review[]>()!);
+            Need(prior?.Id is { Length: 64 } && prior.Id.All(char.IsAsciiHexDigitLower) && prior.Summary == Files.Hash(document));
+            var changes = Files.Json(document)["reviews"]?.Deserialize<Review[]>();
+            return changes is { Length: > 0 } && changes.All(r => r != null) ? (prior!.Id, changes) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         {
@@ -240,8 +241,6 @@ public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, Cancellat
         if (scheduled) Need(approval == null && Schedule.Load(root).Mode == "scheduled");
         var ticket = At("review.json");
         var prior = Files.Exists(ticket) ? Files.Read(ticket).Deserialize<Approval>() : null;
-        File.Delete(ticket);
-        File.Delete(At("review-summary.json"));
         var snapshot = target.Capture();
         var revision = Digest(snapshot);
         var profiles = snapshot.Profiles.Where(p => p.Linked).ToArray();
@@ -279,7 +278,18 @@ public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, Cancellat
         var fingerprint = Digest(new { revision, next, Generator });
         bool large = reviews.Any(r => r.NeedsApproval);
         var summary = JsonSerializer.SerializeToUtf8Bytes(new { reviews, ids = profiles.Select(p => p.Id) });
-        if (approval != null) Need(large && prior == new Approval(approval, fingerprint,Files.Hash(summary)), "审核已失效");
+        // Do not discard a pending review on transient fetch or validation errors.
+        if (approval != null)
+        {
+            var current = PendingReview(root);
+            bool valid = large && current?.Id == approval && prior == new Approval(approval, fingerprint, Files.Hash(summary));
+            if (!valid && prior?.Id == approval)
+            {
+                File.Delete(ticket);
+                File.Delete(At("review-summary.json"));
+            }
+            Need(valid, "审核已失效");
+        }
         if (large && approval == null)
         {
             Files.Atomic(At("review-summary.json"),summary);
@@ -287,6 +297,8 @@ public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, Cancellat
             Files.Save(ticket, pending);
             return new("待审核", reviews, pending.Id);
         }
+        File.Delete(ticket);
+        File.Delete(At("review-summary.json"));
         var writes = new Dictionary<string, byte[]?>(Files.Names);
         bool reload = false, changed = false, traffic = false;
         void Stage(string name, byte[] bytes)

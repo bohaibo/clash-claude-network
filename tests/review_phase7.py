@@ -59,7 +59,7 @@ def review(root):
     span('533 534 541 545 1135 1136 1137 1143 1145 1146 1147','Journal','Review.Compare','foreach (var p in profiles)','Compiler.Generate(input)','target.Validate','id == snapshot.Active','".traffic"','Check();','target.Translate(writes)','journal.Commit("rules"')
     span('533 534 541 723 724 729 1135 1136 1137','Journal','Files.Save(At(Marker(kind))','target.Verify(reload)','committed.json','Recover(kind, id, target)','plan.Changes.Reverse()', 'Hash(now) == c.After','target.Replace(c.Key, now, c.Before)','target.Verify(plan.Reload)','File.Delete(marker)')
     span('536 539 545 1143 1145 1146 1147','RuleFiles','foreach (var link in context.Links)','wrapper.Node == link.Node && !wrapper.Suffix','Topology.Resolve(request)','resolved.Node == link.Node','item.Str("type") == "local"','item.Str("type") == "remote"','host.ReloadAndConfirm')
-    span('542 543 646 650 657','Operations','history.Begin(id, op','await Dispatch()','history.End(id, success, cancelled)')
+    span('542 543 646 650 657','Operations','history.Begin(id, op','await Dispatch()','history.End(id, success, cancelled, detail, failure)')
     span('571 574 643 645','Operations','"worker.lock"','journal.Pending("task")','journal.Pending("rules")','if (settings != null)','if (rules != null)','Topology.Resolve(args.Input!)')
     span('583','ApplyImpact','Difference[] Compare','网卡 IPv6 绑定','Git代理','npm代理')
     span('649','WindowsHost','msg.CheckRevision','Topology.Resolve(probe)','Bundle.Fetch','operations.Execute(msg.Action!')

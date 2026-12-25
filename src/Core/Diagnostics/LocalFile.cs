@@ -55,6 +55,23 @@ internal static class LocalFile
         stream!.Seek(0, SeekOrigin.End);
         return stream;
     }
+    internal static byte[] ReadLines(string path, ref long offset, ref (uint, uint, uint) identity, out bool reset)
+    {
+        using var file = Open(path, shareWrite: true);
+        var info = Inspect(file.SafeFileHandle, path);
+        var key = (info.Volume, info.IndexHigh, info.IndexLow);
+        long length = file.Length;
+        const int limit = 3200000;
+        reset = key != identity || length < offset || length - offset > limit;
+        long start = reset ? Math.Max(0, length - limit) : offset;
+        file.Position = start;
+        var bytes = new byte[length - start];
+        file.ReadExactly(bytes);
+        int end = Array.LastIndexOf(bytes, (byte)'\n') + 1;
+        identity = key;
+        offset = start + end;
+        return bytes[..end];
+    }
     internal static byte[] Read(string path, int limit, bool tail = false)
     {
         using var file = Open(path, shareWrite: true);

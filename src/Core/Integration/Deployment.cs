@@ -14,7 +14,10 @@ public sealed record Drift(bool Baseline, bool Configured, bool Template, bool S
 }
 
 public sealed record Outcome(bool Committed, bool ClientRestored, bool FirewallOnly, bool NeedsRecovery,
-    bool? Accepted, int FilesChanged, string Status);
+    bool? Accepted, int FilesChanged, string Status)
+{
+    internal Diagnostics.JobFailure Failure { get; init; }
+}
 
 internal interface ITarget : ICandidateCheck, IRescue
 {
@@ -83,6 +86,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         var writes = new Stack<string>();
         bool reload = false;
         string status = "准备未完成";
+        var reason = Diagnostics.JobFailure.None;
         try
         {
             report?.Invoke(Diagnostics.ApplyStage.Guard);
@@ -191,6 +195,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         }
         catch (Exception failure)
         {
+            reason = Diagnostics.JobHistory.Classify(failure);
             try
             {
                 var frames = new System.Diagnostics.StackTrace(failure, false).GetFrames()
@@ -252,7 +257,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         }
         if (committed) timing.Pass();
         else if (stop.IsCancellationRequested) timing.Cancel();
-        return new(committed, restarted, firewall, uncertain || (!committed && partial), accepted, writes.Count, status);
+        return new(committed, restarted, firewall, uncertain || (!committed && partial), accepted, writes.Count, status) { Failure = reason };
     }
 
     public async Task Supplement(string id, string node, CancellationToken stop)

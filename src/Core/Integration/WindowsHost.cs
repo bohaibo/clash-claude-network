@@ -162,22 +162,25 @@ public static class WindowsHost
         }
         return new Sync(store.Root, new Remote(new AutoGistApi(Tool(@"GitHub CLI\gh.exe"), () => new TokenVault(store.Root).RecallOrNull(), ReadMixedPort)), Current);
     }
-    public static (Schedule Config, bool Registered, bool HasFile) ReadScheduleStatus()
+    public static (Schedule Config, bool Registered, bool HasFile, DateTime? Next) ReadScheduleStatus()
     {
         var store = new LocalStore(AppContext.BaseDirectory);
         bool hasFile = Files.Exists(Files.Child(store.Root, "ui-settings.json"));
         var cfg = Schedule.Load(store.Root);
         bool registered = false;
+        DateTime? next = null;
         if (HostProtocol.Live && cfg.Mode == "scheduled")
         {
             try
             {
                 using var user = WindowsIdentity.GetCurrent();
-                registered = new TaskSettings(store.Root, user.User!.Value, Environment.ProcessPath!, new WindowsTasks()).Matches(cfg);
+                var tasks = new WindowsTasks();
+                registered = new TaskSettings(store.Root, user.User!.Value, Environment.ProcessPath!, tasks).Matches(cfg);
+                if (registered) next = tasks.NextRun();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { registered = false; }
         }
-        return (cfg, registered, hasFile);
+        return (cfg, registered, hasFile, next);
     }
     public static int? ReadMixedPort()
     {
@@ -365,8 +368,14 @@ public static class WindowsHost
                 MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 前置检查失败（请确认 Clash 服务已运行且已完成一键配置）", 1);
                 return 1;
             }
-            using var held = Lock(root);
-            return await new MaintenanceWorker(root, settings, schedClient, schedHttp, schedSync).Scheduled(default);
+            FileStream held;
+            try { held = Lock(root); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 无法获取任务锁，请检查正在执行的任务或目录权限", 8);
+                return 8;
+            }
+            using (held) return await new MaintenanceWorker(root, settings, schedClient, schedHttp, schedSync).Scheduled(default);
         }
         var view = Client();
         Need(view.Running && view.Admin == msg.NeedsAdmin());

@@ -94,7 +94,50 @@ public sealed class JobHistory(string root)
             throw;
         }
     }
-    internal void End(Guid id, bool success, bool cancelled)
+    internal void Pulse(Guid id)
+    {
+        var job = Load(id);
+        if (job.Worker != Identity.Current() || job.EndEvent || job.Finished != null || job.Exit != null) return;
+        var dir = Files.Child(logs.Folder(FolderKind.Jobs), id.ToString("N"));
+        Files.Save(Files.Child(dir, "job.json"), job with { Heartbeat = DateTimeOffset.UtcNow });
+    }
+
+    internal IDisposable KeepAlive(Guid id) => new Heartbeat(this, id);
+    // Drain in-flight writes before the owner publishes a terminal record.
+    sealed class Heartbeat : IDisposable
+    {
+        readonly object gate = new();
+        readonly Timer timer;
+        bool stopped;
+        internal Heartbeat(JobHistory history, Guid id)
+        {
+            timer = new Timer(_ =>
+            {
+                lock (gate)
+                {
+                    if (stopped) return;
+                    try { history.Pulse(id); }
+                    catch (Exception ex) when (ex is not OutOfMemoryException) { }
+                }
+            }, null, 10000, 10000);
+        }
+        public void Dispose()
+        {
+            lock (gate) stopped = true;
+            timer.Dispose();
+        }
+    }
+    internal static JobFailure Classify(Exception error) => error switch
+    {
+        TimeoutException or OperationCanceledException => JobFailure.Timeout,
+        UnauthorizedAccessException => JobFailure.Access,
+        HttpRequestException => JobFailure.Network,
+        InvalidDataException or JsonException => JobFailure.Validation,
+        IOException => JobFailure.File,
+        _ => JobFailure.Other
+    };
+
+    internal void End(Guid id, bool success, bool cancelled, JobDetail detail = JobDetail.None, JobFailure failure = JobFailure.None)
     {
         var job = Load(id);
         Need(job.Worker == Identity.Current() && !job.EndEvent);
@@ -104,11 +147,11 @@ public sealed class JobHistory(string root)
         try { Write(id, new { type = "end", state, finished }); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         Files.Save(Files.Child(dir, "status.json"), new { state, finished });
-        Files.Save(Files.Child(dir, "job.json"), job with { Finished = finished, Heartbeat = finished, EndEvent = true, Exit = success ? 0 : 1, Cancelled = cancelled });
+        Files.Save(Files.Child(dir, "job.json"), job with { Finished = finished, Heartbeat = finished, EndEvent = true, Exit = success ? 0 : 1, Cancelled = cancelled, Detail = detail, Failure = failure });
     }
     internal void Report(Guid id, ApplyStage stage)
     {
-        try { Write(id, new { type = "apply-step", stage = stage.ToString() }); }
+        try { Write(id, new { type = "apply-step", stage = stage.ToString(), at = DateTimeOffset.UtcNow }); }
         catch (Exception e) when (e is not OutOfMemoryException) { /* Progress never controls deployment or recovery. */ }
     }
     internal void Write(Guid id, object row)

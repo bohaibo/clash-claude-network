@@ -156,6 +156,11 @@ internal sealed class WindowsTasks : ITasks, ITaskArchive
         catch (COMException e) when (e.HResult == unchecked((int)0x80070002)) { return null; }
         catch (FileNotFoundException) { return null; }
     }
+    internal DateTime? NextRun()
+    {
+        try { return Find()?.NextRunTime is DateTime time && time > DateTime.Now ? time : null; }
+        catch (COMException) { return null; }
+    }
     public bool Busy => Find()?.State is 2 or 4;
     public Registration? Read()
     {

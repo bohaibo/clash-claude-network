@@ -302,6 +302,9 @@ static partial class MaintenanceChecks
         using (new Journal(root).Enter()) await Refuse(() => job.Run(true), "L04 operation lock");
         string ticket = (await job.Run(true)).Ticket!;
         Check(ticket.Length == 64 && ticket.All(char.IsAsciiHexDigitLower), "K07 64 hex review id");
+        var offline = new RuleJob(root, client, (_, _) => throw new HttpRequestException("offline"));
+        await Refuse(() => offline.Run(false, ticket), "K07 download interrupted before approval");
+        Check(RuleJob.PendingReview(root)?.Id == ticket, "K07 download failure preserves pending review");
         var summary = RuleJob.ReviewTicket(root);
         Check(summary.Id == ticket && summary.Changes.Any(r => r.NeedsApproval), "K07 reviewed exact summary");
         File.WriteAllText(Path.Combine(root, "review-summary.json"), "{}");
@@ -309,6 +312,8 @@ static partial class MaintenanceChecks
         client.Input = client.Input with { InputRevision = "two" };
         await Refuse(() => job.Run(false, ticket), "K07 changed input");
         ticket = (await job.Run(false)).Ticket!;
+        await Refuse(() => job.Run(false, new string('0', 64)), "K07 unrelated approval rejected");
+        Check(RuleJob.PendingReview(root)?.Id == ticket, "K07 obsolete approval cannot consume a newer review");
         var publish = await job.Run(false, ticket);
         Check(publish.State == "已发布" && client.Read("side.source") != null && client.Read("side.yaml") == null && sync == 1, "K08 companions");
         await Refuse(() => job.Run(false, ticket), "K07 replay");

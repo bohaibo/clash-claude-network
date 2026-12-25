@@ -149,6 +149,13 @@ static partial class MaintenanceChecks
                   records.Read(NetworkManager.Core.Diagnostics.FolderKind.Errors, latestError[0]).Contains("规则下载失败"),
                   "scheduled failure writes JobHistory and error log");
         }
+        var registered = tasks.Item;
+        tasks.Item = null;
+        int beforeMismatch = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors).Length;
+        Check(await worker.Scheduled(default) == 2 &&
+            records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors).Length == beforeMismatch + 1,
+            "scheduled preflight mismatch is logged");
+        tasks.Item = registered;
         await BypassChecks(root,host,dir);
         host.Registry = new([link with { Script = "different" }], [], new());
         Check((await job.Run(true)).State == "关联已变化", "K08 stale link");

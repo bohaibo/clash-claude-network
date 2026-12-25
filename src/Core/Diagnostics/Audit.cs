@@ -152,6 +152,7 @@ public sealed class Audit(string root, IAuditHost host, TestPlan plan, bool simu
         var evidence = new Evidence(root);
         var history = new JobHistory(root);
         history.Begin(id, full ? Operation.Audit : Operation.Verify, started, full && host.Elevated);
+        using var heartbeat = history.KeepAlive(id);
         evidence.Start(id, simulated);
         var connection = new Connectivity(host, plan);
         var drills = new DrillStore(root, host);
@@ -238,6 +239,7 @@ public sealed class Audit(string root, IAuditHost host, TestPlan plan, bool simu
         evidence.Finish(result);
         try
         {
+            heartbeat.Dispose();
             records.Complete(result, started);
             history.Write(id, new { type = result.Failed == null ? "done" : "error", time = result.At });
             if (simulated && result.Failed == null) history.Retain(new HashSet<Guid> { id }, _ => false);

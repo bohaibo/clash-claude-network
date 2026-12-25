@@ -170,17 +170,30 @@ internal sealed partial class LiveWorkspace
         disableScheduleBtn.IsEnabled = ready && scheduleActive;
     }
 
+    int ruleLoad;
+    async Task RefreshManualAsync()
+    {
+        int gen = ++ruleLoad;
+        var snapshot = await Task.Run(() => UpdatePanel.Fetch(data.Root, false));
+        if (gen == ruleLoad) manualUpdatePanel.Display(data.Root, snapshot);
+    }
     async Task LoadRulesAsync()
     {
+        int gen = ++ruleLoad;
         try
         {
-            manualUpdatePanel.Load(data.Root, false);
-            scheduleUpdatePanel.Load(data.Root, true);
-            bool planExists = await Task.Run(() => File.Exists(Path.Combine(data.Root, "plan.json")));
+            var (manual, planExists, schedule) = await Task.Run(() =>
+            {
+                var info = fixture
+                    ? (Schedule.Load(data.Root), false, File.Exists(Path.Combine(data.Root, "ui-settings.json")), (DateTime?)null)
+                    : WindowsHost.ReadScheduleStatus();
+                return (UpdatePanel.Fetch(data.Root, false), File.Exists(Path.Combine(data.Root, "plan.json")), info);
+            });
+            if (gen != ruleLoad) return;
+            var (cfg, registered, hasFile, _) = schedule;
+            manualUpdatePanel.Display(data.Root, manual);
+            scheduleUpdatePanel.Display(data.Root, new(cfg, false, null, null));
             hasPlan = planExists;
-            var (cfg, registered, hasFile) = fixture
-                ? (Schedule.Load(data.Root), false, File.Exists(Path.Combine(data.Root, "ui-settings.json")))
-                : await Task.Run(WindowsHost.ReadScheduleStatus);
             if (registered)
             {
                 scheduleActive = true;
@@ -209,7 +222,7 @@ internal sealed partial class LiveWorkspace
         }
         catch
         {
-            rulesNotice.Text = "无法读取规则更新设置，请检查本地文件状态。";
+            if (gen == ruleLoad) rulesNotice.Text = "无法读取规则更新设置，请检查本地文件状态。";
         }
     }
 
@@ -220,7 +233,7 @@ internal sealed partial class LiveWorkspace
         try
         {
             int code = await LiveActions.Execute(8, "", "", _ => ConfirmDialog("立即检查并更新本机国内分流规则？"), owner: owner, dock: dock, reviewConfirm: ConfirmDialog);
-            manualUpdatePanel.Load(data.Root, false);
+            await RefreshManualAsync();
             if (code is 0 or 6)
             {
                 InvalidatePages();
@@ -245,10 +258,12 @@ internal sealed partial class LiveWorkspace
     async Task ApprovePendingReviewAsync()
     {
         if (fixture || busy) return;
-        var pending = RuleJob.PendingReview(data.Root);
+        try { await RefreshManualAsync(); }
+        catch { rulesNotice.Text = "无法读取待审核记录，请刷新后重试。"; return; }
+        if (busy || currentPending != null) return;
+        var pending = manualUpdatePanel.PendingReview;
         if (pending == null)
         {
-            manualUpdatePanel.Load(data.Root, false);
             UpdateRuleButtons();
             rulesNotice.Text = "当前没有待确认的规则更新。";
             return;
@@ -263,7 +278,7 @@ internal sealed partial class LiveWorkspace
         try
         {
             int code = await LiveActions.Execute(8, pending.Value.Id, "", _ => true, owner: owner, dock: dock);
-            manualUpdatePanel.Load(data.Root, false);
+            await RefreshManualAsync();
             if (code is 0 or 6)
             {
                 InvalidatePages();

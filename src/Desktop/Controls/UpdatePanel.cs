@@ -63,8 +63,14 @@ internal sealed class UpdatePanel : StackPanel
             catch { sync.IsChecked = !enabled; summary.Text = "无法保存同步设置，请核实未完成的操作。"; }
         };
     }
-    public void Load(string directory, bool scheduling)
+    internal record PanelData(Schedule? Schedule, bool SyncEnabled, (string Id, Review[] Changes)? Review, UpdateResult? Last);
+    internal static PanelData Fetch(string root, bool scheduling) => scheduling
+        ? new(Schedule.Load(root), false, null, null)
+        : new(null, Sync.IsEnabled(root), RuleJob.PendingReview(root), RuleJob.Last(root));
+    public void Load(string directory, bool scheduling) => Display(directory, Fetch(directory, scheduling));
+    internal void Display(string directory, PanelData data)
     {
+        bool scheduling = data.Schedule != null;
         root = directory;
         fields.Visibility = scheduling ? Visibility.Visible : Visibility.Collapsed;
         scheduleHint.Visibility = scheduling ? Visibility.Visible : Visibility.Collapsed;
@@ -73,7 +79,7 @@ internal sealed class UpdatePanel : StackPanel
         PendingReview = null;
         if (scheduling)
         {
-            var saved = Schedule.Load(root);
+            var saved = data.Schedule!;
             time.Text = saved.Time;
             days.Text = saved.Days.ToString();
             int i = Array.IndexOf(Presets, saved.Days);
@@ -81,9 +87,9 @@ internal sealed class UpdatePanel : StackPanel
         }
         else
         {
-            sync.IsChecked = Sync.IsEnabled(root);
-            PendingReview = RuleJob.PendingReview(root);
-            var last = RuleJob.Last(root);
+            sync.IsChecked = data.SyncEnabled;
+            PendingReview = data.Review;
+            var last = data.Last;
             if (PendingReview is { } pending)
             {
                 summary.Text = "待审核更新 · " + Describe(new("待审核", pending.Changes, pending.Id));

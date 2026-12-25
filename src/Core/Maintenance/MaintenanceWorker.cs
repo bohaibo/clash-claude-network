@@ -20,11 +20,19 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
         try
         {
             requested = Schedule.Load(root);
-            if (requested.Mode != "scheduled" || !settings.Matches(requested)) return 2;
+            if (requested.Mode != "scheduled") return 2;
+            if (!settings.Matches(requested))
+            {
+                RecordScheduledFailure(root, "定时规则更新 · 计划任务与设置不一致，请重新保存定时设置", 2);
+                return 2;
+            }
         }
-        catch (OperationCanceledException) { return 7; }
-        catch (IOException) { return 8; }
-        catch { return 1; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            int failure = ex switch { OperationCanceledException => 7, IOException => 8, _ => 1 };
+            RecordScheduledFailure(root, "定时规则更新 · 无法核对本地配置或计划任务，请检查文件与任务注册状态", failure);
+            return failure;
+        }
 
         var history = new Diagnostics.JobHistory(root);
         var jobId = Guid.NewGuid();
@@ -40,6 +48,7 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
         string summary = "定时规则更新 · 执行失败";
         try
         {
+            using var heartbeat = logged ? history.KeepAlive(jobId) : null;
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(stop);
             budget.CancelAfter(TimeSpan.FromMinutes(3.5));
             requested = Schedule.Load(root);
@@ -129,9 +138,12 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
                 string errorDir = Directory.CreateDirectory(Files.Child(root, "errors/" + jobId.ToString("N"))).FullName;
                 Files.Atomic(Files.Child(errorDir, "error.log"), Encoding.UTF8.GetBytes(line));
             }
-            history.End(jobId, success: code is 0 or 6, cancelled: code == 7);
         }
         catch { /* Diagnostic failures must not change the scheduled exit code. */ }
+        try { history.End(jobId, success: code is 0 or 6, cancelled: code == 7,
+            detail: code switch { 4 => Diagnostics.JobDetail.NeedsReview, 5 => Diagnostics.JobDetail.Skipped,
+                6 => Diagnostics.JobDetail.SyncFailed, _ => Diagnostics.JobDetail.None }); }
+        catch { /* A failed log write must not retry the update. */ }
     }
 }
 

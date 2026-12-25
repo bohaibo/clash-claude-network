@@ -10,10 +10,13 @@ using NetworkManager.Core.Maintenance;
 namespace NetworkManager.Core.Diagnostics;
 
 public enum FolderKind { Jobs, Errors, Audits, Reconfigure, Drills, Performance, Diagnostics }
+public enum JobFailure { None, Timeout, Access, Validation, File, Network, Other }
+public enum JobDetail { None, AcceptanceFailed, RecoveryPending, ClientRestart, NeedsReview, Skipped, SyncFailed }
 public enum JobState { Running, Success, Failed, Cancelled, Interrupted, Unverified }
 public record Job(Guid Id, Operation Action, Identity Worker, DateTimeOffset Started, DateTimeOffset Heartbeat,
-    DateTimeOffset? Finished, int? Exit, bool StartedEvent, bool EndEvent, bool Cancelled)
+    DateTimeOffset? Finished, int? Exit, bool StartedEvent, bool EndEvent, bool Cancelled, JobDetail Detail = JobDetail.None)
 {
+    public JobFailure Failure { get; init; }
     public JobState Resolve(DateTimeOffset now, Func<Identity, bool?> alive)
     {
         if (!Enum.IsDefined(Action) || Id == Guid.Empty || !StartedEvent || Started > now) return JobState.Unverified;
@@ -85,6 +88,31 @@ public sealed class Records(string root)
             _ => throw new InvalidDataException()
         };
     }
+    public sealed class EventCursor
+    {
+        readonly string path;
+        readonly Queue<JsonObject> rows = new();
+        long offset;
+        (uint, uint, uint) identity;
+        internal EventCursor(string path) => this.path = path;
+        public JsonObject[] Read()
+        {
+            var bytes = LocalFile.ReadLines(path, ref offset, ref identity, out bool reset);
+            if (reset) rows.Clear();
+            foreach (string line in Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    rows.Enqueue(Files.Json(Encoding.UTF8.GetBytes(line)));
+                    if (rows.Count > 400) rows.Dequeue();
+                }
+                catch (Exception e) when (e is JsonException or InvalidDataException) { }
+            }
+            return rows.ToArray();
+        }
+    }
+    public EventCursor Follow(Guid id) => new(Files.Child(Dir(FolderKind.Jobs, id), "events.jsonl"));
+
     public JsonObject[] Events(Guid id)
     {
         var rows = new List<JsonObject>();
@@ -100,7 +128,7 @@ public sealed class Records(string root)
         string dir = Files.Child(root, "gui/jobs/" + p.Id.ToString("N"));
         Directory.CreateDirectory(dir);
         using var output = LocalFile.Append(Files.Child(dir, "events.jsonl"));
-        output.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type = "audit-step", p.Id, p.Number, p.Total, p.Completed, p.Status, p.Stage }) + "\n"));
+        output.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type = "audit-step", p.Id, p.Number, p.Total, p.Completed, p.Status, p.Stage, at = DateTimeOffset.UtcNow }) + "\n"));
     }
     public void Complete(AuditRun run, DateTimeOffset started)
     {

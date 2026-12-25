@@ -13,6 +13,31 @@ namespace NetworkManager;
 
 internal sealed partial class LiveWorkspace
 {
+    readonly CheckBox failedOnly = new() { Content = "仅显示失败或中断", VerticalAlignment = VerticalAlignment.Center };
+    readonly Button copySummary = new() { Content = "复制脱敏日志", Margin = new Thickness(14, 0, 0, 0), Padding = new Thickness(10, 5, 10, 5) };
+    readonly WrapPanel jobTools = new() { Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
+    string safeSummary = "";
+
+    (Guid Id, string Label)[] JobChoices(Guid[] ids, bool failures)
+    {
+        var history = new JobHistory(data.Root);
+        var choices = new List<(Guid, string)>();
+        foreach (var id in ids)
+        {
+            try
+            {
+                var job = history.Load(id);
+                string caption = JobDisplay.Summary(job, out bool failed);
+                if (!failures || failed) choices.Add((id, caption));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (!failures) choices.Add((id, "记录待核实 · " + id.ToString("N")[..8]));
+            }
+        }
+        return choices.ToArray();
+    }
+
     UIElement BuildLogsPage()
     {
         var stack = new StackPanel();
@@ -25,6 +50,16 @@ internal sealed partial class LiveWorkspace
         AutomationProperties.SetName(logMode, "日志类别");
         toolbar.Children.Add(logMode);
         panel.Children.Add(toolbar);
+        jobTools.Children.Add(failedOnly);
+        jobTools.Children.Add(copySummary);
+        panel.Children.Add(jobTools);
+        failedOnly.Click += async (_, _) => await ReadLogsAsync();
+        copySummary.Click += (_, _) =>
+        {
+            if (safeSummary.Length == 0) return;
+            try { Clipboard.SetText(safeSummary); logNote.Text = "已复制操作、状态、阶段与时间，不含原始输出。"; }
+            catch (System.Runtime.InteropServices.ExternalException) { logNote.Text = "剪贴板正忙，请重试。"; }
+        };
 
         recordList.Margin = new Thickness(0, 0, 0, 8);
         AutomationProperties.SetName(recordList, "本地历史记录");
@@ -258,6 +293,10 @@ internal sealed partial class LiveWorkspace
     {
         int mode = logMode.SelectedIndex, stamp = ++logGen;
         recordGen++;
+        jobTools.Visibility = mode == 2 ? Visibility.Visible : Visibility.Collapsed;
+        bool failures = mode == 2 && failedOnly.IsChecked == true;
+        copySummary.IsEnabled = false;
+        safeSummary = "";
         logsLoaded = true;
         routineExpander.Visibility = mode == 3 ? Visibility.Visible : Visibility.Collapsed;
         routineText.Clear();
@@ -313,7 +352,8 @@ internal sealed partial class LiveWorkspace
                         rootExists = crash.Length > 0 && Directory.Exists(data.Root);
                     }
                     var ids = liveLogs.Recent(folder.Value).Take(mode == 5 ? 8 : 400).ToArray();
-                    return (crash, routine, rootExists, ids);
+                    var choices = mode == 2 ? JobChoices(ids, failures) : null;
+                    return (crash, routine, rootExists, ids, choices);
                 });
                 if (stamp != logGen) return;
 
@@ -326,14 +366,14 @@ internal sealed partial class LiveWorkspace
                         openLogDirBtn.IsEnabled = true;
                     }
                 }
-                logRecords = loaded.ids;
+                logRecords = loaded.choices?.Select(row => row.Id).ToArray() ?? loaded.ids;
                 if (logRecords.Length == 0)
                 {
-                    logText.Text = loaded.crash.Length > 0 ? loaded.crash : "暂无此类本机记录。";
+                    logText.Text = failures ? "最近 400 条记录中没有失败或中断的任务。" : loaded.crash.Length > 0 ? loaded.crash : "暂无此类本机记录。";
                     return;
                 }
                 recordList.Visibility = Visibility.Visible;
-                recordList.ItemsSource = logRecords.Select((id, idx) => (idx == 0 ? "最新" : "记录 " + (idx + 1)) + "   ·   " + id.ToString("N")[..8]).ToArray();
+                recordList.ItemsSource = loaded.choices?.Select(row => row.Label).ToArray() ?? logRecords.Select((id, idx) => (idx == 0 ? "最新" : "记录 " + (idx + 1)) + "   ·   " + id.ToString("N")[..8]).ToArray();
                 recordList.SelectedIndex = 0;
                 return;
             }
@@ -364,6 +404,9 @@ internal sealed partial class LiveWorkspace
         int i = recordList.SelectedIndex;
         if (i < 0 || i >= logRecords.Length || currentRecordKind == null) return;
         int stamp = ++recordGen;
+        safeSummary = "";
+        copySummary.IsEnabled = false;
+        string safe = "";
         var id = logRecords[i];
         var kind = currentRecordKind.Value;
         logText.Text = "正在读取记录…";
@@ -371,6 +414,13 @@ internal sealed partial class LiveWorkspace
         {
             string content = await Task.Run(() =>
             {
+                if (kind == FolderKind.Jobs)
+                {
+                    var job = new JobHistory(data.Root).Load(id);
+                    safe = JobDisplay.SafeLog(job, liveLogs.Events(id));
+                    string raw = liveLogs.Read(kind, id);
+                    return raw.Length == 0 ? safe : safe + "\n\n" + raw;
+                }
                 if (kind == FolderKind.Audits)
                 {
                     var scope = liveLogs.Scope(id);
@@ -384,6 +434,8 @@ internal sealed partial class LiveWorkspace
                 return liveLogs.Read(kind, id);
             });
             if (stamp != recordGen) return;
+            safeSummary = safe;
+            copySummary.IsEnabled = safe.Length > 0;
             logText.Text = string.IsNullOrEmpty(content) ? "缺少记录内容，待核实。" : content;
         }
         catch { if (stamp == recordGen) logText.Text = "记录不可核实。"; }

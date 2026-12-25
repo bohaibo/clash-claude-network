@@ -211,6 +211,11 @@ internal sealed partial class LiveWorkspace
         ApplySetupCardState(hasPlan);
         heroMeta.Children.Clear();
         heroActions.Children.Clear();
+        if (plan != null && pending != null)
+        {
+            heroMeta.Children.Add(Pill($"已配置节点 {plan.Node} · {plan.Region}", "#F8FAFC", "#475569", "#E4EAF2"));
+            if (plan.ConfiguredAt is { } previous) heroMeta.Children.Add(Pill($"配置时间 {previous.LocalDateTime:yyyy-MM-dd HH:mm}", "#F8FAFC", "#475569", "#E4EAF2"));
+        }
         if (pending != null)
         {
             ApplyBadgeStyle(heroBadge, heroBadgeText, "需要恢复", "DangerSoft", "#FEF2F2", "DangerBorder", "#FECACA", "DangerText", "#B91C1C");
@@ -234,7 +239,7 @@ internal sealed partial class LiveWorkspace
         stepperRow.Visibility = Visibility.Collapsed;
         whatCard.Visibility = Visibility.Collapsed;
         moreOps.Visibility = Visibility.Visible;
-        bool verified = state?.Last != null && state.Last.At >= state.AppliedAt &&
+        bool verified = state?.Last != null && !state.Stale && !state.Simulated && state.Last.At >= state.AppliedAt &&
                         state.Last.Revision == state.Revision &&
                         state.Last.Coverage() == Coverage.Full &&
                         state.Last.Passed(state.Revision, Audit.Version, false);
