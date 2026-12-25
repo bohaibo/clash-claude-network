@@ -97,6 +97,7 @@ public sealed class Records(string root)
         internal EventCursor(string path) => this.path = path;
         public JsonObject[] Read()
         {
+            if (!Files.Exists(path)) { rows.Clear(); offset = 0; identity = default; return []; }
             var bytes = LocalFile.ReadLines(path, ref offset, ref identity, out bool reset);
             if (reset) rows.Clear();
             foreach (string line in Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries))

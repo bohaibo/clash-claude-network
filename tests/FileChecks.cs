@@ -144,7 +144,9 @@ static partial class MaintenanceChecks
             Check(await failingWorker.Scheduled(default) == 1, "scheduled download failure returns 1");
             var latestJob = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Jobs)[0];
             var latestError = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors);
-            Check(new NetworkManager.Core.Diagnostics.JobHistory(dir).Load(latestJob).Exit == 1 &&
+            var failedJob = new NetworkManager.Core.Diagnostics.JobHistory(dir).Load(latestJob);
+            Check(failedJob.Exit == 1 &&
+                  failedJob.Failure == NetworkManager.Core.Diagnostics.JobFailure.Network &&
                   latestError.Length == errorsBefore + 1 &&
                   records.Read(NetworkManager.Core.Diagnostics.FolderKind.Errors, latestError[0]).Contains("规则下载失败"),
                   "scheduled failure writes JobHistory and error log");
@@ -153,7 +155,9 @@ static partial class MaintenanceChecks
         tasks.Item = null;
         int beforeMismatch = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors).Length;
         Check(await worker.Scheduled(default) == 2 &&
-            records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors).Length == beforeMismatch + 1,
+            records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors).Length == beforeMismatch + 1 &&
+            new NetworkManager.Core.Diagnostics.JobHistory(dir).Load(records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Jobs)[0]).Failure ==
+                NetworkManager.Core.Diagnostics.JobFailure.Validation,
             "scheduled preflight mismatch is logged");
         tasks.Item = registered;
         await BypassChecks(root,host,dir);

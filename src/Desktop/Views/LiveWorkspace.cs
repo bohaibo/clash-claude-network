@@ -85,6 +85,7 @@ internal sealed partial class LiveWorkspace : Grid
     readonly Expander moreOps = new() { Header = "更多配置操作（日常无需打开）", Visibility = Visibility.Collapsed };
     readonly SingleFlight<SourceChoices> discovery = new();
     string? sourceRevision;
+    int sourceLoadGen;
     bool sourcesLoaded;
     bool setupExpandedByUser;
     bool hasPlan;
@@ -188,6 +189,7 @@ internal sealed partial class LiveWorkspace : Grid
     Sync? syncClient;
     DeviceSource? syncSource;
     NetworkManager.Core.Maintenance.Binding? syncBinding;
+    int syncGen;
     bool syncLoaded;
 
     // Help & updates page state
@@ -818,6 +820,8 @@ internal sealed partial class LiveWorkspace : Grid
         busy = value;
         nav.IsEnabled = !value;
         topRefresh.IsEnabled = !value && !refreshing;
+        setupForm.IsEnabled = !value;
+        reloadSubsButton.IsEnabled = !value;
         UpdateApplyEnabled();
         UpdateActionButtons();
         snapshotHost.IsEnabled = !value;
@@ -960,10 +964,12 @@ internal sealed partial class LiveWorkspace : Grid
 
             ws.SetBusy(true);
             Require(ws.IsBusy && !ws.nav.IsEnabled && ws.footerStatus.Text == "任务执行中…", "busy locks nav and updates footer");
+            Require(!ws.setupForm.IsEnabled && !ws.reloadSubsButton.IsEnabled, "busy locks setup controls");
             Require(ws.dismissDockBtn.Visibility == Visibility.Collapsed, "dismiss hidden while busy");
             Require(!ws.snapshotHost.IsEnabled && !ws.checkReleaseBtn.IsEnabled && !ws.syncAutoRules.IsEnabled, "busy locks secondary controls");
             ws.SetBusy(false);
             Require(!ws.IsBusy && ws.nav.IsEnabled && ws.footerStatus.Text == "已就绪", "idle unlocks nav");
+            Require(ws.setupForm.IsEnabled && ws.reloadSubsButton.IsEnabled, "idle unlocks setup controls");
             Require(ws.dismissDockBtn.Visibility == Visibility.Visible, "dismiss visible after busy");
             ws.dismissDockBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(ws.dockCard.Visibility == Visibility.Collapsed, "dismiss hides dock");

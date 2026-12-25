@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>3.0.5</Version>
+    <Version>3.0.6</Version>
     <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <NuGetAudit>true</NuGetAudit>

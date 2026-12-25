@@ -1,4 +1,4 @@
-# 网络配置中心（v3.0.5）
+# 网络配置中心（v3.0.6）
 
 配合 **Clash Verge Rev** 使用的 Windows 11 桌面小工具，帮你把这台电脑的 **固定海外节点分流、防漏流防火墙、关闭 IPv6、地区与时区匹配、浏览器 WebRTC 防护** 一次性配好。同时支持随时 **一键还原** 和 **导出配置给手机/另一台电脑**。
 
@@ -14,7 +14,7 @@
 3. 已经在 Clash Verge Rev 中导入了你的订阅，并且能看到可用的海外节点。
 
 ### 第 1 步：下载并解压正式版
-- 从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 下载 **`NetworkManager-3.0.5-win-x64.zip`**（注意：**不要下载**名字里带 `-preview` 的离线预览包）。
+- 从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 下载 **`NetworkManager-3.0.6-win-x64.zip`**（注意：**不要下载**名字里带 `-preview` 的离线预览包）。
 - 把压缩包**完整解压**到一个独立的普通文件夹，例如桌面或 `D:\NetworkManager`。不要直接双击压缩包里的程序运行。
 
 ### 第 2 步：普通权限双击打开

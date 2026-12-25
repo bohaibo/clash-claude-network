@@ -365,14 +365,14 @@ public static class WindowsHost
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 前置检查失败（请确认 Clash 服务已运行且已完成一键配置）", 1);
+                MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 前置检查失败（请确认 Clash 服务已运行且已完成一键配置）", 1, Diagnostics.JobFailure.Validation);
                 return 1;
             }
             FileStream held;
             try { held = Lock(root); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 无法获取任务锁，请检查正在执行的任务或目录权限", 8);
+                MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 无法获取任务锁，请检查正在执行的任务或目录权限", 8, Diagnostics.JobFailure.File);
                 return 8;
             }
             using (held) return await new MaintenanceWorker(root, settings, schedClient, schedHttp, schedSync).Scheduled(default);

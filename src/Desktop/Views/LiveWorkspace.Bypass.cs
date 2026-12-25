@@ -397,6 +397,7 @@ internal sealed partial class LiveWorkspace
                 await Task.Run(() => bypass.Save(revision, normalized));
             }
             LoadGroups(keepId);
+            syncLoaded = false;
             if (code == 14)
             {
                 hasPendingCleanup = true;

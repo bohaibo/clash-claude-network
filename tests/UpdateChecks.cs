@@ -311,6 +311,9 @@ static partial class MaintenanceChecks
         Reject(() => RuleJob.ReviewTicket(root), "K07 tampered summary");
         client.Input = client.Input with { InputRevision = "two" };
         await Refuse(() => job.Run(false, ticket), "K07 changed input");
+        File.WriteAllText(Path.Combine(root, "review.json"), "{corrupt");
+        Check(RuleJob.PendingReview(root) == null, "K07 corrupt review ignored by PendingReview");
+        await Refuse(() => job.Run(false, new string('0', 64)), "K07 corrupt review rejects approval");
         ticket = (await job.Run(false)).Ticket!;
         await Refuse(() => job.Run(false, new string('0', 64)), "K07 unrelated approval rejected");
         Check(RuleJob.PendingReview(root)?.Id == ticket, "K07 obsolete approval cannot consume a newer review");

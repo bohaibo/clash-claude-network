@@ -31,7 +31,7 @@ internal static class Program
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
             .FirstOrDefault()?.InformationalVersion;
         var trimmed = raw?.Split('+')[0].Trim();
-        return string.IsNullOrEmpty(trimmed) ? "3.0.5" : trimmed;
+        return string.IsNullOrEmpty(trimmed) ? "3.0.6" : trimmed;
     }
 
     internal static string FormatFailure(Exception error)

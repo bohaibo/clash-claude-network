@@ -1,4 +1,4 @@
-网络配置中心 3.0.5  |  Windows 11 x64 本机版
+网络配置中心 3.0.6  |  Windows 11 x64 本机版
 
 【快速 4 步上手】
 1. 确保已安装并打开 Clash Verge Rev（开启服务模式），且已导入订阅、数据目录已有 geosite.dat 与 geoip.dat。

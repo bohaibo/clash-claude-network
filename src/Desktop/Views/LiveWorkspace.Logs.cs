@@ -57,8 +57,9 @@ internal sealed partial class LiveWorkspace
         copySummary.Click += (_, _) =>
         {
             if (safeSummary.Length == 0) return;
-            try { Clipboard.SetText(safeSummary); logNote.Text = "已复制操作、状态、阶段与时间，不含原始输出。"; }
-            catch (System.Runtime.InteropServices.ExternalException) { logNote.Text = "剪贴板正忙，请重试。"; }
+            logNote.Text = UiClipboard.TrySetText(safeSummary)
+                ? "已复制操作、状态、阶段与时间，不含原始输出。"
+                : "剪贴板正忙，请重试。";
         };
 
         recordList.Margin = new Thickness(0, 0, 0, 8);
@@ -510,6 +511,7 @@ internal sealed partial class LiveWorkspace
                 return Directory.Exists(folder);
             });
             openLogKind = FolderKind.Diagnostics;
+            openLogPathOverride = null;
             openLogDirBtn.IsEnabled = dirExists;
             logNote.Text = "已生成本机脱敏诊断包 network-diagnostics.zip，未自动上传。";
         }

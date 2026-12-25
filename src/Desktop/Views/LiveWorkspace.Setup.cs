@@ -275,12 +275,14 @@ internal sealed partial class LiveWorkspace
     async Task LoadSourcesAsync(bool force)
     {
         if (fixture || (sourcesLoaded && !force)) return;
+        int gen = ++sourceLoadGen;
         setupLoadNote.Text = "正在读取 Clash 订阅与已保存配置…";
         setupForm.IsEnabled = false;
         reloadSubsButton.IsEnabled = false;
         try
         {
             var choices = await discovery.Start(() => Task.Run(readChoices));
+            if (gen != sourceLoadGen) return;
             setupForm.Load(choices.Sources, choices.Saved);
             sourceRevision = choices.Revision;
             sourcesLoaded = true;
@@ -291,6 +293,7 @@ internal sealed partial class LiveWorkspace
         }
         catch
         {
+            if (gen != sourceLoadGen) return;
             sourceRevision = null;
             sourcesLoaded = true;
             setupForm.Load([]);
@@ -299,10 +302,13 @@ internal sealed partial class LiveWorkspace
         }
         finally
         {
-            setupForm.IsEnabled = true;
-            reloadSubsButton.IsEnabled = true;
-            UpdateApplyEnabled();
-            UpdateFooterStatus();
+            if (gen == sourceLoadGen)
+            {
+                setupForm.IsEnabled = !busy;
+                reloadSubsButton.IsEnabled = !busy;
+                UpdateApplyEnabled();
+                UpdateFooterStatus();
+            }
         }
     }
 

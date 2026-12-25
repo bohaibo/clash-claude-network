@@ -41,15 +41,16 @@ internal sealed class JobDock : StackPanel
     }
     void UpdatePhase()
     {
-        string duration = phaseStart is { } start ? "   ·   本阶段 " + Duration(DateTimeOffset.UtcNow - start) : "";
-        string hint = elapsed.Elapsed - changed >= TimeSpan.FromSeconds(30)
-            ? "   ·   暂无新步骤，请继续等待，勿重复提交" : "";
-        detail.Text = phase + duration + hint;
+        var parts = new List<string>(3);
+        if (phase.Length > 0) parts.Add(phase);
+        if (phaseStart is { } start) parts.Add("本阶段 " + Duration(DateTimeOffset.UtcNow - start));
+        if (elapsed.Elapsed - changed >= TimeSpan.FromSeconds(30)) parts.Add("暂无新步骤，请继续等待，勿重复提交");
+        detail.Text = string.Join("   ·   ", parts);
     }
     void ShowStatus(string value)
     {
         caption = value;
-        status.Text = $"{caption} · 已用时 {(long)elapsed.Elapsed.TotalSeconds} 秒";
+        status.Text = $"{caption} · 已用时 {Duration(elapsed.Elapsed)}";
     }
     public JobDock()
     {
@@ -137,6 +138,10 @@ internal sealed class JobDock : StackPanel
         status.Foreground = Brushes.DarkGoldenrod;
         ShowStatus("记录连接中断，结果待核实");
     }
+    static Progress? TryParseProgress(System.Text.Json.Nodes.JsonObject row)
+    {
+        try { return row.Deserialize<Progress>(); } catch (JsonException) { return null; }
+    }
     sealed record Snapshot(Job Job, Progress[] Steps, string Console, ApplyStage[] Stages, List<JobDisplay.Entry> Rows);
     static Snapshot? Read(string root, Identity worker) => new Feed().Read(root, worker);
     sealed class Feed
@@ -169,11 +174,12 @@ internal sealed class JobDock : StackPanel
                             ? (ApplyStage?)stage : null).OfType<ApplyStage>().ToArray();
                 }
                 if (audit != null) continue;
-                steps = events.Where(r => r["type"]?.ToString() == "audit-step")
-                    .Select(r => r.Deserialize<Progress>()!).Where(p => p.Id == id && Enum.IsDefined(p.Stage) &&
+                var parsed = events.Where(r => r["type"]?.ToString() == "audit-step")
+                    .Select(TryParseProgress).OfType<Progress>().Where(p => p.Id == id && Enum.IsDefined(p.Stage) &&
                         p.Total is 1 or 7 && p.Number > 0 && p.Number <= p.Total && p.Completed >= 0 && p.Completed <= p.Total).ToArray();
-                if (steps.Length > 0)
+                if (parsed.Length > 0)
                 {
+                    steps = parsed;
                     audit = job;
                     auditRows = JobDisplay.Timeline(job, events);
                 }
@@ -182,7 +188,7 @@ internal sealed class JobDock : StackPanel
             discover = selected == null || (audit == null && (latest!.Action is Operation.Audit or Operation.Verify ||
                 stages.LastOrDefault() == ApplyStage.Acceptance));
             if (selected == null) return null;
-            if (auditRows.Count > 0 && applyRows.Count > 0 && stages[^1] == ApplyStage.Acceptance)
+            if (auditRows.Count > 0 && applyRows.Count > 0 && stages.Length > 0 && stages[^1] == ApplyStage.Acceptance)
                 applyRows.RemoveAt(applyRows.Count - 1);
             string console = selected.EndEvent || Final ? records.Read(FolderKind.Jobs, selected.Id) : "";
             return new(selected, steps, console, stages, [..applyRows, ..auditRows]);
@@ -232,6 +238,7 @@ internal sealed class JobDock : StackPanel
                 }
             }
             int code = await work;
+            timer.Stop();
             status.Foreground = code == 0 ? Brushes.DarkGreen : Brushes.DarkGoldenrod;
             if (code == 0)
             {
@@ -243,6 +250,7 @@ internal sealed class JobDock : StackPanel
                 status.Foreground = detail.Foreground = bar.Foreground = Brushes.Firebrick;
                 if (!detail.Text.StartsWith("未通过") && phase.Length > 0) detail.Text = "最后阶段 · " + phase;
             }
+            else detail.Text = phase;
             ShowStatus(LiveActions.Result(code) + (code != 0 && reason.Length > 0 ? " " + reason : ""));
             Replace(log, output, (output.Text.Length == 0 ? "" : output.Text + "\n") + status.Text);
             if (bar.IsIndeterminate)
@@ -330,6 +338,15 @@ internal sealed class JobDock : StackPanel
                 throw new InvalidDataException("Missing progress during acceptance");
             var safe = SafeLog(combined.Job, records.Events(id));
             if (!safe.Contains("完整验收") || !safe.Contains(Lab.Label(step.Stage))) throw new InvalidDataException("Job summary");
+            if (Duration(TimeSpan.FromSeconds(65)) != "1 分 5 秒") throw new InvalidDataException("Duration formatting");
+            var emptyId = Guid.NewGuid();
+            Directory.CreateDirectory(Path.Combine(records.Folder(FolderKind.Jobs), emptyId.ToString("N")));
+            var missingEvents = new Records(isolated.Root).Follow(emptyId).Read();
+            if (missingEvents.Length != 0) throw new InvalidDataException("Missing events file should return empty");
+            var idPath = Path.Combine(records.Folder(FolderKind.Jobs), id.ToString("N"), "events.jsonl");
+            File.AppendAllText(idPath, "{\"type\":\"audit-step\",\"Stage\":\"not-a-stage\"}\n{\"type\":\"audit-step\",\"Number\":\"bad\"}\n");
+            var afterCorrupt = Read(isolated.Root, job.Worker);
+            if (afterCorrupt?.Job.Id != id || afterCorrupt.Steps.Single() != step) throw new InvalidDataException("Corrupt audit-step broke feed");
             dock.Reset();
             if (dock.Visibility != Visibility.Collapsed || dock.lines.Text.Length > 0) throw new InvalidDataException("Stale job");
             var held = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -383,9 +400,23 @@ internal sealed class JobDock : StackPanel
             dock.changed = -TimeSpan.FromSeconds(31);
             dock.UpdatePhase();
             if (!dock.detail.Text.Contains("勿重复提交")) throw new InvalidDataException("Missing wait indicator");
+            dock.phase = "";
+            dock.phaseStart = null;
+            dock.UpdatePhase();
+            if (!dock.detail.Text.Contains("勿重复提交") || dock.detail.Text.StartsWith(' ') || dock.detail.Text.StartsWith('·'))
+                throw new InvalidDataException("Empty phase separator");
             int cancelCode = await dock.Track(cleanStart.Root, false, _ => Task.FromResult(3));
             check(328, cancelCode == 3 && !dock.tracking && dock.status.Text.StartsWith("已取消。") &&
                 dock.status.Text.Contains("已用时") && !dock.timer.IsEnabled && dock.bar.Value == 0);
+            if (dock.detail.Text.Contains("勿重复提交")) throw new InvalidDataException("Stale wait indicator after cancel");
+            var staleWaitGate = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var staleWaitTask = dock.Track(cleanStart.Root, false, _ => staleWaitGate.Task);
+            dock.changed = -TimeSpan.FromSeconds(31);
+            dock.UpdatePhase();
+            if (!dock.detail.Text.Contains("勿重复提交")) throw new InvalidDataException("Expected active wait indicator");
+            staleWaitGate.SetResult(3);
+            if (await staleWaitTask != 3 || dock.detail.Text.Contains("勿重复提交"))
+                throw new InvalidDataException("Wait indicator survived Track cancellation");
         }
         finally { window.Close(); }
     }

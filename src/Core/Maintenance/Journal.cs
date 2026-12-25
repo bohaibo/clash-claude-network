@@ -240,7 +240,12 @@ public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, Cancellat
         journal.Available();
         if (scheduled) Need(approval == null && Schedule.Load(root).Mode == "scheduled");
         var ticket = At("review.json");
-        var prior = Files.Exists(ticket) ? Files.Read(ticket).Deserialize<Approval>() : null;
+        Approval? prior = null;
+        if (Files.Exists(ticket))
+        {
+            try { prior = Files.Read(ticket).Deserialize<Approval>(); }
+            catch (Exception e) when (e is InvalidDataException or JsonException) { prior = null; }
+        }
         var snapshot = target.Capture();
         var revision = Digest(snapshot);
         var profiles = snapshot.Profiles.Where(p => p.Linked).ToArray();

@@ -233,7 +233,7 @@ internal sealed partial class LiveWorkspace
         try
         {
             int code = await LiveActions.Execute(8, "", "", _ => ConfirmDialog("立即检查并更新本机国内分流规则？"), owner: owner, dock: dock, reviewConfirm: ConfirmDialog);
-            await RefreshManualAsync();
+            try { await RefreshManualAsync(); } catch { }
             if (code is 0 or 6)
             {
                 InvalidatePages();
@@ -278,7 +278,7 @@ internal sealed partial class LiveWorkspace
         try
         {
             int code = await LiveActions.Execute(8, pending.Value.Id, "", _ => true, owner: owner, dock: dock);
-            await RefreshManualAsync();
+            try { await RefreshManualAsync(); } catch { }
             if (code is 0 or 6)
             {
                 InvalidatePages();

@@ -23,14 +23,21 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
             if (requested.Mode != "scheduled") return 2;
             if (!settings.Matches(requested))
             {
-                RecordScheduledFailure(root, "定时规则更新 · 计划任务与设置不一致，请重新保存定时设置", 2);
+                RecordScheduledFailure(root, "定时规则更新 · 计划任务与设置不一致，请重新保存定时设置", 2, Diagnostics.JobFailure.Validation);
                 return 2;
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             int failure = ex switch { OperationCanceledException => 7, IOException => 8, _ => 1 };
-            RecordScheduledFailure(root, "定时规则更新 · 无法核对本地配置或计划任务，请检查文件与任务注册状态", failure);
+            var failureReason = ex switch
+            {
+                OperationCanceledException => Diagnostics.JobFailure.Timeout,
+                IOException => Diagnostics.JobFailure.File,
+                InvalidDataException or JsonException => Diagnostics.JobFailure.Validation,
+                _ => Diagnostics.JobFailure.Other
+            };
+            RecordScheduledFailure(root, "定时规则更新 · 无法核对本地配置或计划任务，请检查文件与任务注册状态", failure, failureReason);
             return failure;
         }
 
@@ -46,6 +53,7 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
 
         int code = 1;
         string summary = "定时规则更新 · 执行失败";
+        var failureKind = Diagnostics.JobFailure.None;
         try
         {
             using var heartbeat = logged ? history.KeepAlive(jobId) : null;
@@ -55,6 +63,7 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
             if (requested.Mode != "scheduled" || !settings.Matches(requested))
             {
                 code = 2;
+                failureKind = Diagnostics.JobFailure.Validation;
                 summary = "定时规则更新 · 定时设置已变更，已跳过";
                 return code;
             }
@@ -71,24 +80,28 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
         catch (OperationCanceledException)
         {
             code = 7;
+            failureKind = Diagnostics.JobFailure.Timeout;
             summary = "定时规则更新 · 执行超时或已取消";
             return code;
         }
         catch (InvalidDataException ex) when (RuleDownload.IsError(ex))
         {
             code = 1;
+            failureKind = Diagnostics.JobFailure.Network;
             summary = "定时规则更新 · 规则下载失败或超时";
             return code;
         }
         catch (IOException)
         {
             code = 8;
+            failureKind = Diagnostics.JobFailure.File;
             summary = "定时规则更新 · 本地文件或锁被占用";
             return code;
         }
         catch (InvalidDataException ex)
         {
             code = 1;
+            failureKind = Diagnostics.JobFailure.Validation;
             summary = ex.Message switch
             {
                 "首次迁移需手动更新" => "定时规则更新 · 首次来源迁移需手动更新",
@@ -104,28 +117,29 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
         catch
         {
             code = 1;
+            failureKind = Diagnostics.JobFailure.Other;
             summary = "定时规则更新 · 执行失败";
             return code;
         }
         finally
         {
-            if (logged) FinalizeScheduledLog(root, history, jobId, code, summary);
+            if (logged) FinalizeScheduledLog(root, history, jobId, code, summary, failureKind);
         }
     }
 
-    internal static void RecordScheduledFailure(string root, string summary, int code)
+    internal static void RecordScheduledFailure(string root, string summary, int code, Diagnostics.JobFailure failure = Diagnostics.JobFailure.None)
     {
         try
         {
             var history = new Diagnostics.JobHistory(root);
             var jobId = Guid.NewGuid();
             history.Begin(jobId, Operation.UpdateRules, DateTimeOffset.UtcNow, true);
-            FinalizeScheduledLog(root, history, jobId, code, summary);
+            FinalizeScheduledLog(root, history, jobId, code, summary, failure);
         }
         catch { /* Diagnostic failures must not mask the original error. */ }
     }
 
-    static void FinalizeScheduledLog(string root, Diagnostics.JobHistory history, Guid jobId, int code, string summary)
+    static void FinalizeScheduledLog(string root, Diagnostics.JobHistory history, Guid jobId, int code, string summary, Diagnostics.JobFailure failure = Diagnostics.JobFailure.None)
     {
         try
         {
@@ -142,7 +156,8 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
         catch { /* Diagnostic failures must not change the scheduled exit code. */ }
         try { history.End(jobId, success: code is 0 or 6, cancelled: code == 7,
             detail: code switch { 4 => Diagnostics.JobDetail.NeedsReview, 5 => Diagnostics.JobDetail.Skipped,
-                6 => Diagnostics.JobDetail.SyncFailed, _ => Diagnostics.JobDetail.None }); }
+                6 => Diagnostics.JobDetail.SyncFailed, _ => Diagnostics.JobDetail.None },
+            failure: failure); }
         catch { /* A failed log write must not retry the update. */ }
     }
 }
