@@ -13,57 +13,62 @@ internal sealed partial class LiveWorkspace
     UIElement BuildNetworkAndRulesPage()
     {
         var stack = new StackPanel();
-        stack.Children.Add(BuildAuditPage());
-        rulesSection = BuildRulesPage() as FrameworkElement;
-        if (rulesSection != null) stack.Children.Add(rulesSection);
-        return stack;
-    }
 
-    UIElement BuildAuditPage()
-    {
-        var stack = new StackPanel();
-        var statusPanel = new StackPanel();
-        statusPanel.Children.Add(TitleText("当前验收状态"));
-        statusPanel.Children.Add(MutedText("配置写入与实际联网验收分开记录。建议在首次配置、系统更新或网络异常后跑一次完整验收。", new Thickness(0, 3, 0, 6)));
-        statusPanel.Children.Add(acceptanceView);
-        stack.Children.Add(Card(statusPanel));
+        // Card 1: Acceptance status + compact 2-column action strip
+        var auditCard = new StackPanel();
+        auditCard.Children.Add(TitleText("网络验收与连通性"));
+        auditCard.Children.Add(MutedText("配置写入与实际联网验收分开记录。建议在首次配置、系统更新或网络异常后跑一次完整验收。", new Thickness(0, 3, 0, 4)));
+        auditCard.Children.Add(acceptanceView);
+        auditCard.Children.Add(new Border { Height = 1, Background = BrushOf("SidebarBorder", "#E7E6E0"), Margin = new Thickness(0, 14, 0, 14) });
 
-        var actionsGrid = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 16) };
+        var actionsGrid = new UniformGrid { Columns = 2 };
         var fullCard = new StackPanel();
-        fullCard.Children.Add(TitleText("完整网络验收（推荐）"));
-        fullCard.Children.Add(MutedText("依次验证防火墙、节点故障保护、TUN 接管、IPv6 与恢复后状态，全程约 1–2 分钟，期间公网会短暂中断。", new Thickness(0, 5, 0, 14)));
+        fullCard.Children.Add(TitleText("完整网络验收（推荐）", 14));
+        fullCard.Children.Add(MutedText("验证防火墙、节点故障保护、TUN 接管、IPv6 与恢复状态，约 1–2 分钟，期间公网短暂中断。", new Thickness(0, 4, 0, 12)));
         fullAuditBtn.HorizontalAlignment = HorizontalAlignment.Left;
         fullAuditBtn.Click += async (_, _) => await RunSimpleActionAsync(6, "完整网络验收会短暂中断公网（约 1–2 分钟），请先保存正在进行的工作。\n确认立即开始？");
         fullCard.Children.Add(fullAuditBtn);
-        var fullBorder = Card(fullCard, "Card", 0);
-        fullBorder.Margin = new Thickness(0, 0, 8, 0);
+        var fullBorder = Card(fullCard, "SubtleCard", 0);
+        fullBorder.Margin = new Thickness(0, 0, 7, 0);
         actionsGrid.Children.Add(fullBorder);
 
         var quickCard = new StackPanel();
-        quickCard.Children.Add(TitleText("快速连通性检查"));
-        quickCard.Children.Add(MutedText("仅测试当前固定节点链路与 DNS 解析是否可用，不中断网络，也不代表通过完整防漏流验收。", new Thickness(0, 5, 0, 14)));
+        quickCard.Children.Add(TitleText("快速连通性检查", 14));
+        quickCard.Children.Add(MutedText("仅测试当前固定节点链路与 DNS 解析是否可用，不中断网络，也不代表通过完整验收。", new Thickness(0, 4, 0, 12)));
         quickVerifyBtn.HorizontalAlignment = HorizontalAlignment.Left;
         quickVerifyBtn.Click += async (_, _) => await RunSimpleActionAsync(7, "运行快速连通性检查？（不会中断本机网络）");
         quickCard.Children.Add(quickVerifyBtn);
-        var quickBorder = Card(quickCard, "Card", 0);
-        quickBorder.Margin = new Thickness(8, 0, 0, 0);
+        var quickBorder = Card(quickCard, "SubtleCard", 0);
+        quickBorder.Margin = new Thickness(7, 0, 0, 0);
         actionsGrid.Children.Add(quickBorder);
-        stack.Children.Add(actionsGrid);
+        auditCard.Children.Add(actionsGrid);
+        stack.Children.Add(Card(auditCard));
 
+        // Card 2: Combined manual rules & scheduled auto update
+        rulesSection = BuildRulesPage() as FrameworkElement;
+        if (rulesSection != null) stack.Children.Add(rulesSection);
+
+        // Card 3: Browser WebRTC records
         var browserPanel = new StackPanel();
-        browserPanel.Children.Add(TitleText("浏览器 WebRTC 防护记录"));
+        var bHeader = new DockPanel();
+        ApplyStyle(readPolicyBtn, "SoftAccentButton");
+        readPolicyBtn.Padding = new Thickness(12, 6, 12, 6);
+        readPolicyBtn.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(readPolicyBtn, Dock.Right);
+        bHeader.Children.Add(readPolicyBtn);
+        bHeader.Children.Add(TitleText("浏览器 WebRTC 防护记录"));
+        browserPanel.Children.Add(bHeader);
         policyNote.Text = "只读检查 Chrome、Edge、Firefox 的防泄漏策略与扩展安装记录（不代表实际浏览器运行效果）。";
         policyNote.FontSize = 13;
-        policyNote.Foreground = BrushOf("TextMuted", "#64748B");
+        policyNote.Foreground = BrushOf("TextMuted", "#73726B");
         policyNote.TextWrapping = TextWrapping.Wrap;
-        policyNote.Margin = new Thickness(0, 4, 0, 10);
+        policyNote.Margin = new Thickness(0, 4, 0, 0);
         browserPanel.Children.Add(policyNote);
-        readPolicyBtn.HorizontalAlignment = HorizontalAlignment.Left;
         readPolicyBtn.Click += async (_, _) => await ReadPoliciesAsync();
-        browserPanel.Children.Add(readPolicyBtn);
-        policyRows.Margin = new Thickness(0, 12, 0, 0);
+        policyRows.Margin = new Thickness(0, 10, 0, 0);
         browserPanel.Children.Add(policyRows);
         stack.Children.Add(Card(browserPanel));
+
         return stack;
     }
 
@@ -80,14 +85,22 @@ internal sealed partial class LiveWorkspace
             foreach (var row in rows)
             {
                 var p = new StackPanel();
-                p.Children.Add(new TextBlock { Text = row.Browser, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#0F172A") });
-                string detail = $"WebRTC 策略：{(row.Policy ? "已配置" : "未配置")}   ·   配置记录：{(row.Configured ? "已配置" : "未完成")}";
+                var top = new DockPanel();
+                var pill = row.Policy
+                    ? Pill("WebRTC 策略已配置", "#EAF6EF", "#157042", "#C9E5D5")
+                    : Pill("WebRTC 策略未配置", "#FCF2DE", "#8A5A00", "#ECD9B3");
+                pill.Margin = new Thickness(0);
+                DockPanel.SetDock(pill, Dock.Right);
+                top.Children.Add(pill);
+                top.Children.Add(new TextBlock { Text = row.Browser, FontWeight = FontWeights.SemiBold, FontSize = 14, Foreground = BrushOf("TextPrimary", "#141413"), VerticalAlignment = VerticalAlignment.Center });
+                p.Children.Add(top);
+                string detail = $"配置记录：{(row.Configured ? "已配置" : "未完成")}";
                 if (row.Browser != "Firefox")
                 {
                     string ext = row.Installation switch { "installed" => "已安装", "disabled" => "有扩展已停用", "partial" => $"仅 {row.Installed}/{row.Profiles}", "no_profiles" => "无用户目录", "missing" => "未安装", _ => "待核实" };
                     detail += $"   ·   扩展记录：{ext}";
                 }
-                p.Children.Add(MutedText(detail, new Thickness(0, 4, 0, 0)));
+                p.Children.Add(MutedText(detail, new Thickness(0, 5, 0, 0)));
                 if (row.Help != "") p.Children.Add(MutedText(row.Help, new Thickness(0, 3, 0, 0)));
                 policyRows.Children.Add(Card(p, "SubtleCard", 8));
             }
@@ -98,47 +111,44 @@ internal sealed partial class LiveWorkspace
 
     UIElement BuildRulesPage()
     {
-        var stack = new StackPanel();
-
-        var manualCard = new StackPanel();
-        manualCard.Children.Add(TitleText("手动更新分流规则"));
-        manualCard.Children.Add(MutedText("从可信规则源拉取最新国内域名与 IP 直连列表；如果变化幅度较大，会先暂停并请你人工确认。", new Thickness(0, 3, 0, 10)));
-        manualCard.Children.Add(manualUpdatePanel);
-        var manualBtns = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var combined = new StackPanel();
+        combined.Children.Add(TitleText("分流规则与定时自动更新"));
+        combined.Children.Add(MutedText("从可信规则源拉取最新国内域名与 IP 直连列表；变化幅度较大时会先暂停并请你人工确认。", new Thickness(0, 3, 0, 10)));
+        combined.Children.Add(manualUpdatePanel);
+        var manualBtns = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         updateNowBtn.Margin = new Thickness(0, 0, 10, 6);
         approveReviewBtn.Margin = new Thickness(0, 0, 0, 6);
         updateNowBtn.Click += async (_, _) => await UpdateRulesNowAsync();
         approveReviewBtn.Click += async (_, _) => await ApprovePendingReviewAsync();
         manualBtns.Children.Add(updateNowBtn);
         manualBtns.Children.Add(approveReviewBtn);
-        manualCard.Children.Add(manualBtns);
-        stack.Children.Add(Card(manualCard));
+        combined.Children.Add(manualBtns);
 
-        var schedCard = new StackPanel();
+        combined.Children.Add(new Border { Height = 1, Background = BrushOf("SidebarBorder", "#E7E6E0"), Margin = new Thickness(0, 14, 0, 14) });
+
         var schedHeader = new DockPanel();
-        ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F8FAFC", "CardBorder", "#E4EAF2", "TextMuted", "#64748B");
+        ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F4F3EF", "CardBorder", "#E6E4DE", "TextMuted", "#73726B");
         schedBadge.Child = schedBadgeText;
         DockPanel.SetDock(schedBadge, Dock.Right);
         schedHeader.Children.Add(schedBadge);
-        schedHeader.Children.Add(TitleText("定时自动更新"));
-        schedCard.Children.Add(schedHeader);
-        schedCard.Children.Add(MutedText("按你设定的时间与频率自动在后台刷新规则，无需手动操作。", new Thickness(0, 4, 0, 10)));
-        schedCard.Children.Add(scheduleUpdatePanel);
-        var btns = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        schedHeader.Children.Add(TitleText("定时自动更新", 14.5));
+        combined.Children.Add(schedHeader);
+        combined.Children.Add(MutedText("按你设定的时间与频率自动在后台刷新规则，无需手动操作。", new Thickness(0, 4, 0, 8)));
+        combined.Children.Add(scheduleUpdatePanel);
+        var btns = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         saveScheduleBtn.Margin = new Thickness(0, 0, 10, 6);
         disableScheduleBtn.Margin = new Thickness(0, 0, 0, 6);
         saveScheduleBtn.Click += async (_, _) => await SaveScheduleAsync();
         disableScheduleBtn.Click += async (_, _) => await DisableScheduleAsync();
         btns.Children.Add(saveScheduleBtn);
         btns.Children.Add(disableScheduleBtn);
-        schedCard.Children.Add(btns);
+        combined.Children.Add(btns);
         rulesNotice.FontSize = 13;
-        rulesNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        rulesNotice.Foreground = BrushOf("TextMuted", "#73726B");
         rulesNotice.TextWrapping = TextWrapping.Wrap;
-        rulesNotice.Margin = new Thickness(0, 10, 0, 0);
-        schedCard.Children.Add(rulesNotice);
-        stack.Children.Add(Card(schedCard));
-        return stack;
+        rulesNotice.Margin = new Thickness(0, 8, 0, 0);
+        combined.Children.Add(rulesNotice);
+        return Card(combined);
     }
 
     void OnGlobalSyncEnabledChanged(bool enabled)
@@ -148,12 +158,12 @@ internal sealed partial class LiveWorkspace
         {
             if (!enabled)
             {
-                gistNotice.Foreground = BrushOf("WarningText", "#92400E");
+                gistNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                 gistNotice.Text = "注意：已在「网络与规则」中关闭全局自动同步，规则更新后暂不会自动同步手机订阅。";
             }
             else if (syncBinding.Auto)
             {
-                gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                gistNotice.Foreground = BrushOf("AccentText", "#18181B");
                 gistNotice.Text = "已恢复全局自动同步，规则更新后将继续自动同步手机订阅。";
             }
         }
@@ -197,17 +207,17 @@ internal sealed partial class LiveWorkspace
             if (registered)
             {
                 scheduleActive = true;
-                ApplyBadgeStyle(schedBadge, schedBadgeText, $"已开启 · 每 {cfg.Days} 天 {cfg.Time}", "AccentSoft", "#E8F7F4", "InfoBorder", "#CCFBF1", "AccentText", "#0F5E56");
+                ApplyBadgeStyle(schedBadge, schedBadgeText, $"已开启 · 每 {cfg.Days} 天 {cfg.Time}", "AccentSoft", "#F0EFEA", "InfoBorder", "#D7D5CE", "AccentText", "#18181B");
             }
             else if (cfg.Mode == "scheduled" && hasFile && HostProtocol.Live)
             {
                 scheduleActive = true;
-                ApplyBadgeStyle(schedBadge, schedBadgeText, "待重新保存", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
+                ApplyBadgeStyle(schedBadge, schedBadgeText, "待重新保存", "WarningBg", "#FCF2DE", "WarningBorder", "#ECD9B3", "WarningText", "#8A5A00");
             }
             else
             {
                 scheduleActive = false;
-                ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F8FAFC", "CardBorder", "#E4EAF2", "TextMuted", "#64748B");
+                ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F4F3EF", "CardBorder", "#E6E4DE", "TextMuted", "#73726B");
             }
             UpdateRuleButtons();
             rulesNotice.Text = !hasPlan && scheduleActive

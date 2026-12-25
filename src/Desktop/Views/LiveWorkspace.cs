@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -18,7 +17,8 @@ namespace NetworkManager;
 
 internal sealed partial class LiveWorkspace : Grid
 {
-    internal sealed record LivePlan(string Node, string Region, DateTimeOffset? ConfiguredAt);
+    internal sealed record LivePlan(string Node, string Region, DateTimeOffset? ConfiguredAt, string? SubscriptionUid = null, string? SnapshotId = null);
+    internal sealed record OverviewMeta(UpdateResult? LastRuleUpdate, bool PendingRuleReview, Schedule ScheduleConfig, bool ScheduleRegistered, bool ScheduleHasFile, DateTime? NextRuleRun, int BypassTotal, int BypassEnabled);
     internal sealed record NavEntry(string Name, string Subtitle, string Icon);
 
     static readonly NavEntry[] Entries =
@@ -65,6 +65,11 @@ internal sealed partial class LiveWorkspace : Grid
     readonly UIElement[] pages;
 
     // Setup page state
+    readonly System.Windows.Controls.Primitives.UniformGrid statusTilesGrid = new() { Columns = 4, Margin = new Thickness(0, 0, 0, 14) };
+    (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileNode;
+    (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileDrift;
+    (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileRules;
+    (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileAudit;
     readonly Border heroBadge = new();
     readonly TextBlock heroBadgeText = new();
     readonly TextBlock heroTitle = new();
@@ -102,22 +107,18 @@ internal sealed partial class LiveWorkspace : Grid
     // Bypass page state
     BypassView? savedGroups;
     readonly List<PrivateGroup> draftGroups = [];
-    readonly ObservableCollection<string> groupLabels = [];
     int editingIndex = -1;
     bool bypassDirty;
     bool syncingBypassForm;
     bool hasPendingCleanup;
     readonly Border bypassDirtyBanner = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 12) };
     readonly Button discardDraftBtn = new() { Content = "放弃改动", Padding = new Thickness(10, 4, 10, 4), MinHeight = 28 };
-    readonly ListBox groupList = new() { MinHeight = 220, MaxHeight = 320 };
+    readonly ListBox groupList = new() { MinHeight = 280, MaxHeight = 420 };
     readonly TextBox groupTitle = new();
     readonly CheckBox groupOn = new() { Content = "启用此分组" };
-    readonly TextBox groupIps = new() { AcceptsReturn = true, Height = 96, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
-    readonly TextBox groupDomains = new() { AcceptsReturn = true, Height = 96, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
-    readonly TextBox groupApps = new() { AcceptsReturn = true, Height = 96, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
-    readonly TextBox groupNote = new() { AcceptsReturn = true, MaxHeight = 68, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top };
+    readonly TextBox groupNote = new() { AcceptsReturn = false, VerticalContentAlignment = VerticalAlignment.Center };
     readonly Button saveGroupsBtn = new() { Content = "保存并应用全部变更", Margin = new Thickness(0, 0, 10, 6) };
-    readonly Button removeGroupBtn = new() { Content = "删除分组", IsEnabled = false, Margin = new Thickness(0, 0, 10, 6) };
+    readonly Button removeGroupBtn = new() { Content = "删除此分组", IsEnabled = false, Margin = new Thickness(0, 0, 10, 6) };
     readonly Button retryCleanupBtn = new() { Content = "重试清理连接与刷新 DNS", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 10, 6) };
     readonly Button goSyncAfterBypassBtn = new() { Content = "去多设备同步", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 6) };
     readonly Button disableAllBypassBtn = new() { Content = "全部关闭", Margin = new Thickness(0, 8, 0, 0), IsEnabled = false };
@@ -280,7 +281,7 @@ internal sealed partial class LiveWorkspace : Grid
         AutomationProperties.SetLiveSetting(releaseStatus, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(busyCloseText, AutomationLiveSetting.Polite);
 
-        Background = BrushOf("AppBg", "#F5F7FB");
+        Background = BrushOf("AppBg", "#F6F6F3");
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(228) });
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -363,26 +364,26 @@ internal sealed partial class LiveWorkspace : Grid
     {
         if (busy || activeOps > 0)
         {
-            footerDot.Fill = BrushOf("WarningText", "#D97706");
-            footerStatus.Foreground = BrushOf("WarningText", "#92400E");
+            footerDot.Fill = BrushOf("WarningText", "#8A5A00");
+            footerStatus.Foreground = BrushOf("WarningText", "#8A5A00");
             footerStatus.Text = "任务执行中…";
         }
         else if (currentPending != null)
         {
-            footerDot.Fill = BrushOf("DangerText", "#DC2626");
-            footerStatus.Foreground = BrushOf("DangerText", "#B91C1C");
+            footerDot.Fill = BrushOf("DangerText", "#B42318");
+            footerStatus.Foreground = BrushOf("DangerText", "#B42318");
             footerStatus.Text = "有未完成的恢复";
         }
         else if (!fixture && sourcesLoaded && sourceRevision == null)
         {
-            footerDot.Fill = BrushOf("WarningText", "#D97706");
-            footerStatus.Foreground = BrushOf("WarningText", "#92400E");
+            footerDot.Fill = BrushOf("WarningText", "#8A5A00");
+            footerStatus.Foreground = BrushOf("WarningText", "#8A5A00");
             footerStatus.Text = "未检测到 Clash";
         }
         else
         {
-            footerDot.Fill = BrushOf("Accent", "#0D7A6F");
-            footerStatus.Foreground = BrushOf("AccentText", "#0F5E56");
+            footerDot.Fill = BrushOf("SuccessText", "#157042");
+            footerStatus.Foreground = BrushOf("TextPrimary", "#141413");
             footerStatus.Text = "已就绪";
         }
     }
@@ -407,14 +408,14 @@ internal sealed partial class LiveWorkspace : Grid
         Text = text,
         FontSize = size,
         FontWeight = FontWeights.SemiBold,
-        Foreground = BrushOf("TextPrimary", "#0F172A")
+        Foreground = BrushOf("TextPrimary", "#141413")
     };
 
     static TextBlock MutedText(string text, Thickness? margin = null) => new()
     {
         Text = text,
         FontSize = 13,
-        Foreground = BrushOf("TextMuted", "#64748B"),
+        Foreground = BrushOf("TextMuted", "#73726B"),
         TextWrapping = TextWrapping.Wrap,
         LineHeight = 20,
         Margin = margin ?? new Thickness(0)
@@ -430,7 +431,7 @@ internal sealed partial class LiveWorkspace : Grid
         text.Text = label;
     }
 
-    static Border Pill(string text, string bgHex, string fgHex, string borderHex = "#E4EAF2")
+    static Border Pill(string text, string bgHex, string fgHex, string borderHex = "#E6E4DE")
     {
         return new Border
         {
@@ -460,10 +461,12 @@ internal sealed partial class LiveWorkspace : Grid
             var el = doc.RootElement;
             string node = el.TryGetProperty("node", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
             string region = el.TryGetProperty("region", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() ?? "" : "";
+            string? subUid = el.TryGetProperty("subscription_uid", out var su) && su.ValueKind == JsonValueKind.String ? su.GetString() : null;
+            string? snapId = el.TryGetProperty("snapshot", out var sn) && sn.ValueKind == JsonValueKind.String ? sn.GetString() : null;
             DateTimeOffset? at = null;
             if (el.TryGetProperty("configured_at", out var c) && c.ValueKind == JsonValueKind.String &&
                 DateTimeOffset.TryParse(c.GetString(), out var parsed)) at = parsed;
-            return new LivePlan(node, region, at);
+            return new LivePlan(node, region, at, subUid, snapId);
         }
         catch { return null; }
     }
@@ -473,46 +476,45 @@ internal sealed partial class LiveWorkspace : Grid
         var dockPanel = new DockPanel { LastChildFill = true };
 
         // Brand Header
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 22, 16, 20) };
-        var iconPath = new System.Windows.Shapes.Path
-        {
-            Stroke = Brushes.White,
-            StrokeThickness = 2.2,
-            StrokeLineJoin = PenLineJoin.Round,
-            StrokeStartLineCap = PenLineCap.Round,
-            StrokeEndLineCap = PenLineCap.Round,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Data = Geometry.Parse("M 1,15 L 1,1 L 17,15 L 17,1 M 5,1 L 12,1 M 5,15 L 12,15")
-        };
-        var logo = new Border
-        {
-            Width = 36,
-            Height = 36,
-            CornerRadius = new CornerRadius(10),
-            Background = BrushOf("Accent", "#0D7A6F"),
-            Child = iconPath
-        };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 20, 16, 18) };
+        var logo = AppBrand.CreateLogoBadge(38);
         var titles = new StackPanel { Margin = new Thickness(11, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        titles.Children.Add(new TextBlock { Text = "网络配置中心", FontSize = 15.5, FontWeight = FontWeights.Bold, Foreground = BrushOf("TextPrimary", "#0F172A") });
-        titles.Children.Add(new TextBlock { Text = "Windows 11 正式版", FontSize = 11.5, Foreground = BrushOf("TextMuted", "#64748B"), Margin = new Thickness(0, 1, 0, 0) });
+        titles.Children.Add(new TextBlock { Text = "网络配置中心", FontSize = 15.5, FontWeight = FontWeights.Bold, Foreground = BrushOf("TextPrimary", "#141413") });
+        titles.Children.Add(new TextBlock { Text = "Windows 11 正式版", FontSize = 11.5, Foreground = BrushOf("TextMuted", "#73726B"), Margin = new Thickness(0, 1, 0, 0) });
         brand.Children.Add(logo);
         brand.Children.Add(titles);
         DockPanel.SetDock(brand, Dock.Top);
         dockPanel.Children.Add(brand);
 
-        // Footer
-        var footer = new StackPanel { Margin = new Thickness(18, 12, 18, 18) };
-        var statusLine = new StackPanel { Orientation = Orientation.Horizontal };
-        statusLine.Children.Add(footerDot);
-        statusLine.Children.Add(footerStatus);
-        footer.Children.Add(statusLine);
-        footer.Children.Add(new TextBlock { Text = "版本 v" + Program.Version, FontSize = 12, Foreground = BrushOf("TextMuted", "#64748B"), Margin = new Thickness(0, 5, 0, 0) });
-        updatePill.Margin = new Thickness(0, 10, 0, 0);
-        updatePill.HorizontalAlignment = HorizontalAlignment.Left;
-        footer.Children.Add(updatePill);
-        DockPanel.SetDock(footer, Dock.Bottom);
-        dockPanel.Children.Add(footer);
+        // Footer status card
+        var footerStack = new StackPanel();
+        var statusLine = new DockPanel();
+        var verPill = new Border
+        {
+            Background = BrushOf("NeutralBg", "#F1F0EC"),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = "v" + Program.Version, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextSecondary", "#52524C") }
+        };
+        DockPanel.SetDock(verPill, Dock.Right);
+        statusLine.Children.Add(verPill);
+        var dotWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        dotWrap.Children.Add(footerDot);
+        dotWrap.Children.Add(footerStatus);
+        statusLine.Children.Add(dotWrap);
+        footerStack.Children.Add(statusLine);
+        updatePill.Margin = new Thickness(0, 8, 0, 0);
+        updatePill.Padding = new Thickness(8, 4, 8, 4);
+        updatePill.MinHeight = 26;
+        updatePill.FontSize = 12;
+        updatePill.HorizontalAlignment = HorizontalAlignment.Stretch;
+        footerStack.Children.Add(updatePill);
+        var footerCard = Card(footerStack, "SubtleCard", 0);
+        footerCard.Padding = new Thickness(12, 10, 12, 10);
+        footerCard.Margin = new Thickness(12, 10, 12, 14);
+        DockPanel.SetDock(footerCard, Dock.Bottom);
+        dockPanel.Children.Add(footerCard);
 
         // Nav ListBox Template (custom clean pill + left bar)
         nav.Background = Brushes.Transparent;
@@ -529,11 +531,12 @@ internal sealed partial class LiveWorkspace : Grid
 
         var itemFactory = new FrameworkElementFactory(typeof(StackPanel));
         itemFactory.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        itemFactory.SetValue(MarginProperty, new Thickness(2, 0, 0, 0));
         var ico = new FrameworkElementFactory(typeof(TextBlock));
         ico.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(NavEntry.Icon)));
-        ico.SetValue(TextBlock.FontFamilyProperty, new FontFamily("Segoe MDL2 Assets"));
+        ico.SetValue(TextBlock.FontFamilyProperty, Application.Current?.TryFindResource("IconFont") as FontFamily ?? new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"));
         ico.SetValue(TextBlock.FontSizeProperty, 15.5);
-        ico.SetValue(WidthProperty, 28.0);
+        ico.SetValue(WidthProperty, 26.0);
         ico.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
         ico.SetValue(AutomationProperties.NameProperty, string.Empty);
         ico.SetValue(IsHitTestVisibleProperty, false);
@@ -546,7 +549,7 @@ internal sealed partial class LiveWorkspace : Grid
         nav.ItemTemplate = new DataTemplate(typeof(NavEntry)) { VisualTree = itemFactory };
 
         var containerStyle = new Style(typeof(ListBoxItem));
-        containerStyle.Setters.Add(new Setter(Control.ForegroundProperty, BrushOf("TextSecondary", "#475569")));
+        containerStyle.Setters.Add(new Setter(Control.ForegroundProperty, BrushOf("TextSecondary", "#52524C")));
         containerStyle.Setters.Add(new Setter(CursorProperty, System.Windows.Input.Cursors.Hand));
         var rowTemplate = new ControlTemplate(typeof(ListBoxItem));
         var rowBorder = new FrameworkElementFactory(typeof(Border), "Row");
@@ -559,9 +562,9 @@ internal sealed partial class LiveWorkspace : Grid
         bar.SetValue(WidthProperty, 3.0);
         bar.SetValue(HeightProperty, 16.0);
         bar.SetValue(Border.CornerRadiusProperty, new CornerRadius(2));
-        bar.SetValue(Border.BackgroundProperty, BrushOf("Accent", "#0D7A6F"));
+        bar.SetValue(Border.BackgroundProperty, BrushOf("Accent", "#18181B"));
         bar.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Left);
-        bar.SetValue(MarginProperty, new Thickness(-8, 0, 0, 0));
+        bar.SetValue(MarginProperty, new Thickness(-9, 0, 0, 0));
         bar.SetValue(VisibilityProperty, Visibility.Collapsed);
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
         rowGrid.AppendChild(bar);
@@ -570,14 +573,15 @@ internal sealed partial class LiveWorkspace : Grid
         rowTemplate.VisualTree = rowBorder;
 
         var hover = new Trigger { Property = ListBoxItem.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Border.BackgroundProperty, BrushOf("NeutralBg", "#F1F5F9"), "Row"));
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, BrushOf("NeutralBg", "#F1F0EC"), "Row"));
+        hover.Setters.Add(new Setter(Control.ForegroundProperty, BrushOf("TextPrimary", "#141413")));
         rowTemplate.Triggers.Add(hover);
 
         var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
-        selected.Setters.Add(new Setter(Border.BackgroundProperty, BrushOf("AccentSoft", "#E8F7F4"), "Row"));
-        selected.Setters.Add(new Setter(Control.ForegroundProperty, BrushOf("AccentText", "#0F5E56")));
+        selected.Setters.Add(new Setter(Border.BackgroundProperty, BrushOf("Accent", "#18181B"), "Row"));
+        selected.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
         selected.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
-        selected.Setters.Add(new Setter(VisibilityProperty, Visibility.Visible, "Bar"));
+        selected.Setters.Add(new Setter(Border.EffectProperty, Application.Current?.TryFindResource("TabShadow") as System.Windows.Media.Effects.Effect, "Row"));
         rowTemplate.Triggers.Add(selected);
 
         containerStyle.Setters.Add(new Setter(Control.TemplateProperty, rowTemplate));
@@ -587,8 +591,8 @@ internal sealed partial class LiveWorkspace : Grid
 
         return new Border
         {
-            Background = BrushOf("SidebarBg", "#FFFFFF"),
-            BorderBrush = BrushOf("SidebarBorder", "#E6ECF4"),
+            Background = BrushOf("SidebarBg", "#FBFBF9"),
+            BorderBrush = BrushOf("SidebarBorder", "#E7E6E0"),
             BorderThickness = new Thickness(0, 0, 1, 0),
             Child = dockPanel
         };
@@ -603,7 +607,7 @@ internal sealed partial class LiveWorkspace : Grid
         shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         // Header
-        var header = new DockPanel { Margin = new Thickness(28, 22, 28, 12) };
+        var header = new DockPanel { Margin = new Thickness(28, 18, 28, 10) };
         topRefresh.Padding = new Thickness(14, 7, 14, 7);
         topRefresh.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(topRefresh, Dock.Right);
@@ -611,7 +615,7 @@ internal sealed partial class LiveWorkspace : Grid
         var headerText = new StackPanel();
         heading.FontSize = 22;
         heading.FontWeight = FontWeights.Bold;
-        heading.Foreground = BrushOf("TextPrimary", "#0F172A");
+        heading.Foreground = BrushOf("TextPrimary", "#141413");
         ApplyStyle(subtitle, "PageSubtitle");
         headerText.Children.Add(heading);
         headerText.Children.Add(subtitle);
@@ -627,7 +631,7 @@ internal sealed partial class LiveWorkspace : Grid
         dismissBusyCloseBtn.Click += (_, _) => busyCloseBanner.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(dismissBusyCloseBtn, Dock.Right);
         busyCloseInner.Children.Add(dismissBusyCloseBtn);
-        busyCloseText.Foreground = BrushOf("WarningText", "#92400E");
+        busyCloseText.Foreground = BrushOf("WarningText", "#8A5A00");
         busyCloseInner.Children.Add(busyCloseText);
         busyCloseBanner.Child = busyCloseInner;
         ApplyStyle(busyCloseBanner, "WarningCard");
@@ -642,7 +646,7 @@ internal sealed partial class LiveWorkspace : Grid
         var alertText = new StackPanel();
         pendingTitle.FontSize = 14.5;
         pendingTitle.FontWeight = FontWeights.SemiBold;
-        pendingTitle.Foreground = BrushOf("DangerText", "#B91C1C");
+        pendingTitle.Foreground = BrushOf("DangerText", "#B42318");
         pendingDetail.FontSize = 13;
         pendingDetail.Foreground = new SolidColorBrush(Color.FromRgb(0x7F, 0x1D, 0x1D));
         pendingDetail.TextWrapping = TextWrapping.Wrap;
@@ -659,7 +663,7 @@ internal sealed partial class LiveWorkspace : Grid
         shell.Children.Add(alertsHost);
 
         // Page Content
-        var contentHost = new StackPanel { MaxWidth = 920, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(28, 4, 28, 22) };
+        var contentHost = new StackPanel { MaxWidth = 980, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(28, 4, 28, 22) };
         foreach (var p in pages) contentHost.Children.Add(p);
         bodyScroll.Content = contentHost;
         SetRow(bodyScroll, 2);
@@ -691,6 +695,7 @@ internal sealed partial class LiveWorkspace : Grid
         for (int p = 0; p < pages.Length; p++)
             pages[p].Visibility = p == i ? Visibility.Visible : Visibility.Collapsed;
         bodyScroll.ScrollToTop();
+        UiMotion.Reveal(pages[i], offsetY: 7, durationMs: 160, immediate: fixture);
         if (fixture) return;
         if (i == 0) _ = RefreshHomeAndPendingAsync();
         if (i == 1) { _ = acceptanceView.Refresh(true); _ = LoadRulesAsync(); }
@@ -746,7 +751,7 @@ internal sealed partial class LiveWorkspace : Grid
             if (gen != refreshGen) return;
         }
 
-        var updates = plan == null ? null : await Task.Run(ReadUpdateSummary);
+        var meta = await Task.Run(ReadOverviewMeta);
         if (gen != refreshGen) return;
         currentPending = pending;
         pendingBanner.Visibility = pending != null ? Visibility.Visible : Visibility.Collapsed;
@@ -766,22 +771,44 @@ internal sealed partial class LiveWorkspace : Grid
             manualRecoverExpander.Visibility = Visibility.Collapsed;
         }
 
-        RenderHero(plan, state, pending);
-        if (updates != null)
-        {
-            if (state?.Last is { } last)
-            {
-                string outcome = state.Stale || last.Simulated || last.Revision != state.Revision || last.At < state.AppliedAt
-                    ? "待核实" : last.Coverage() != Coverage.Full ? "非完整验收" :
-                        last.Passed(state.Revision, Audit.Version, false) ? "通过" : "未通过";
-                heroMeta.Children.Add(Pill($"最近验收 {last.At.LocalDateTime:MM-dd HH:mm} · {outcome}", "#F8FAFC", "#475569", "#E4EAF2"));
-            }
-            else heroMeta.Children.Add(Pill("暂无可核实的验收记录", "#F8FAFC", "#475569", "#E4EAF2"));
-            foreach (string text in updates) heroMeta.Children.Add(Pill(text, "#F8FAFC", "#475569", "#E4EAF2"));
-        }
+        RenderHero(plan, state, pending, meta);
         UpdateApplyEnabled();
         UpdateActionButtons();
         UpdateFooterStatus();
+    }
+
+    OverviewMeta ReadOverviewMeta()
+    {
+        UpdateResult? lastRule = null;
+        bool pendingReview = false;
+        try
+        {
+            pendingReview = RuleJob.PendingReview(data.Root) != null;
+            lastRule = RuleJob.Last(data.Root);
+        }
+        catch { }
+
+        Schedule cfg = new();
+        bool registered = false, hasFile = false;
+        DateTime? next = null;
+        try
+        {
+            (cfg, registered, hasFile, next) = fixture
+                ? (Schedule.Load(data.Root), false, false, (DateTime?)null)
+                : WindowsHost.ReadScheduleStatus();
+        }
+        catch { }
+
+        int bypassTotal = 0, bypassEnabled = 0;
+        try
+        {
+            var groups = bypass.Load().Groups;
+            bypassTotal = groups.Length;
+            bypassEnabled = groups.Count(g => g.Enabled);
+        }
+        catch { }
+
+        return new OverviewMeta(lastRule, pendingReview, cfg, registered, hasFile, next, bypassTotal, bypassEnabled);
     }
 
     string[] ReadUpdateSummary()
@@ -889,10 +916,11 @@ internal sealed partial class LiveWorkspace : Grid
         var temp = new LocalStore(Path.Combine(parent.Root, "live-ui-check-" + Guid.NewGuid().ToString("N")));
         LivePlan? plan = null;
         LiveActions.PendingAction? pending = null;
+        Dictionary<Topic, bool?> facts = new();
         var ws = new LiveWorkspace(
             owner, temp, true,
             () => plan,
-            () => Task.FromResult(new LocalState(plan != null, plan != null, DateTimeOffset.UtcNow, plan?.ConfiguredAt, "rev", false, [], new(), null)),
+            () => Task.FromResult(new LocalState(plan != null, plan != null, DateTimeOffset.UtcNow, plan?.ConfiguredAt, "rev", false, [], facts, null)),
             () => new SourceChoices([], "rev", []),
             () => [],
             () => pending);
@@ -925,6 +953,10 @@ internal sealed partial class LiveWorkspace : Grid
             }
             ws.nav.SelectedIndex = 0;
             await ws.RefreshHomeAndPendingAsync();
+            host.UpdateLayout();
+            Require(ws.statusTilesGrid.IsVisible, "status dashboard tiles visible on setup page");
+            Require(ws.tileNode.Value.Text == "尚未配置", "tileNode shows unconfigured");
+            Require(ws.tileDrift.Value.Text == "等待首次配置", "tileDrift shows waiting");
             Require(ws.setupForm.SimplifiedUi, "simplified ui enabled");
             Require(!ws.acceptanceView.ShowRefreshButton, "duplicate acceptance refresh hidden");
             Require(ws.stepperRow.Visibility == Visibility.Visible, "beginner stepper visible");
@@ -942,7 +974,10 @@ internal sealed partial class LiveWorkspace : Grid
 
             pending = null;
             plan = new("Tokyo-01", "JP", DateTimeOffset.UtcNow);
+            facts = new() { [Topic.Node] = true, [Topic.Tun] = true, [Topic.Routing] = true, [Topic.Region] = true, [Topic.Service] = true };
             await ws.RefreshHomeAndPendingAsync();
+            Require(ws.tileNode.Value.Text == "Tokyo-01", "tileNode shows configured node");
+            Require(ws.tileDrift.Value.Text.Contains("本机一致"), "tileDrift shows consistent when facts true");
             Require(ws.pendingBanner.Visibility == Visibility.Collapsed, "pending cleared");
             Require(ws.stepperRow.Visibility == Visibility.Collapsed, "stepper hidden when configured");
             Require(ws.whatCard.Visibility == Visibility.Collapsed, "whatCard hidden when configured");
@@ -954,6 +989,15 @@ internal sealed partial class LiveWorkspace : Grid
             Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapses on toggle");
             Require(ws.heroTitle.Text.Contains("Tokyo-01"), "configured node shown");
             Require(ws.moreOps.Visibility == Visibility.Visible, "moreOps visible when configured");
+
+            // Verify live drift detection highlights changed node and timezone
+            facts = new() { [Topic.Node] = false, [Topic.Region] = false, [Topic.Tun] = true };
+            await ws.RefreshHomeAndPendingAsync();
+            Require(ws.tileDrift.Value.Text == "检测到 2 项变化" && ws.tileDrift.Detail.Text.Contains("固定节点偏移") && ws.tileDrift.Detail.Text.Contains("系统时区偏移"),
+                "tileDrift detects node and timezone drift");
+            Require(ws.heroBadgeText.Text == "检测到配置偏移", "heroBadge warns on detected drift");
+            facts = new();
+            await ws.RefreshHomeAndPendingAsync();
 
             ws.SetBusy(true, showDock: false);
             Require(ws.IsBusy && ws.dockCard.Visibility == Visibility.Collapsed, "silent busy keeps dock hidden");
@@ -1058,6 +1102,45 @@ internal sealed partial class LiveWorkspace : Grid
             File.WriteAllText(Path.Combine(pendDir.Root, "guard-active.json"), "{}");
             Require(LiveActions.InspectPending(pendDir.Root)?.Index == 0, "guard active detected");
             File.Delete(Path.Combine(pendDir.Root, "guard-active.json"));
+
+            Require(AppBrand.IconSource != null, "app icon resource loaded");
+            ProcessPickerDialog.Verify(owner, (ok, label) => Require(ok, label));
+
+            // Verify redesigned bypass page (no quick templates, multi-program batch add, domain/IP normalization)
+            ws.nav.SelectedIndex = 2;
+            host.UpdateLayout();
+            static IEnumerable<string> AllButtonTexts(DependencyObject root)
+            {
+                if (root is Button btn && btn.Content is string s) yield return s;
+                foreach (var child in LogicalTreeHelper.GetChildren(root))
+                {
+                    if (child is DependencyObject d)
+                    {
+                        foreach (var nested in AllButtonTexts(d)) yield return nested;
+                    }
+                }
+            }
+            var bypassBtnLabels = AllButtonTexts(ws.bypassCard).ToArray();
+            Require(!bypassBtnLabels.Any(t => t.Contains("局域网") || t.Contains("微信") || t.Contains("QQ")),
+                "bypass page removed quick template buttons");
+            ws.LoadGroups();
+            ws.CreateNewDraftGroup();
+            ws.groupTitle.Text = "游戏直连";
+            Require(ws.AddRawProcessesForTest("dota2, \"C:\\Program Files\\Alienware\\AlienwareAcc.exe\""), "multi-program batch add succeeds");
+            Require(ws.currentApps.Count == 2 && ws.currentApps.Contains("dota2.exe") && ws.currentApps.Contains("AlienwareAcc.exe"),
+                "multi-program batch add normalizes both apps");
+            Require(ws.bypassDirty && ws.saveGroupsBtn.IsEnabled, "bypass dirty enabled after batch add");
+            Require(!ws.AddRawProcessesForTest("chrome.exe, Claude.exe"), "blocked processes rejected");
+            Require(ws.currentApps.Count == 2 && ws.ruleInputFeedback.Visibility == Visibility.Visible && ws.ruleInputFeedback.Text.Length > 0,
+                "blocked processes leave list unchanged with feedback");
+            Require(ws.AddRawDomainsForTest("https://www.example.invalid/home, *.demo.invalid"), "domain batch add succeeds");
+            Require(ws.currentDomains.Count == 2 && ws.currentDomains.Contains("www.example.invalid") && ws.currentDomains.Contains("+.demo.invalid"),
+                "domain normalization works");
+            Require(ws.AddRawIpsForTest("192.168.1.9/24"), "ip add succeeds");
+            Require(ws.currentIps.Count == 1 && ws.currentIps[0] == "192.168.1.0/24", "ip normalization works");
+            ws.RemoveRuleEntry(BypassRuleKind.Apps, "dota2.exe");
+            Require(ws.currentApps.Count == 1 && ws.currentApps[0] == "AlienwareAcc.exe", "chip removal works");
+            ws.LoadGroups();
 
             // Verify redesigned sync page controls render cleanly
             ws.nav.SelectedIndex = 0;

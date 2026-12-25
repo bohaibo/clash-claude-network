@@ -6,35 +6,57 @@ namespace NetworkManager;
 
 internal sealed partial class LiveWorkspace
 {
+    readonly Border baselineBadge = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(9, 3, 9, 3), VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock baselineBadgeText = new() { FontSize = 12, FontWeight = FontWeights.SemiBold };
+    readonly TextBlock baselineDetail = new() { FontSize = 13, TextWrapping = TextWrapping.Wrap, LineHeight = 20, Margin = new Thickness(0, 6, 0, 0) };
+
     UIElement BuildSnapshotsPage()
     {
         var stack = new StackPanel();
-        stack.Children.Add(Card(MutedText("首次配置前已自动封存「首次恢复点」，受到保护不可删除。随时选中恢复点并点击「恢复选中的快照」，即可把电脑还原到配置前的状态。"), "InfoCard"));
 
+        // Card 1: Baseline (首次配置前的备份) — V1 style
+        var basePanel = new StackPanel();
+        var baseHeader = new DockPanel();
+        ApplyBadgeStyle(baselineBadge, baselineBadgeText, "待读取", "SurfaceMuted", "#F4F3EF", "CardBorder", "#E6E4DE", "TextMuted", "#73726B");
+        baselineBadge.Child = baselineBadgeText;
+        DockPanel.SetDock(baselineBadge, Dock.Right);
+        baseHeader.Children.Add(baselineBadge);
+        baseHeader.Children.Add(TitleText("首次配置前的备份"));
+        basePanel.Children.Add(baseHeader);
+        baselineDetail.Foreground = BrushOf("TextMuted", "#73726B");
+        baselineDetail.Text = "首次配置前自动保存的原始系统状态，受到保护不会被覆盖或删除。";
+        basePanel.Children.Add(baselineDetail);
+        stack.Children.Add(Card(basePanel));
+
+        // Card 2: Card-based snapshot library
         var card = new StackPanel();
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-        DockPanel.SetDock(saveSnapBtn, Dock.Right);
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var headerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         saveSnapBtn.Padding = new Thickness(12, 6, 12, 6);
-        saveSnapBtn.VerticalAlignment = VerticalAlignment.Center;
-        header.Children.Add(saveSnapBtn);
-        header.Children.Add(TitleText("已保存的快照"));
+        saveSnapBtn.Margin = new Thickness(0, 0, 8, 0);
+        restoreSnapBtn.Padding = new Thickness(14, 6, 14, 6);
+        headerActions.Children.Add(saveSnapBtn);
+        headerActions.Children.Add(restoreSnapBtn);
+        DockPanel.SetDock(headerActions, Dock.Right);
+        header.Children.Add(headerActions);
+        var titleStack = new StackPanel();
+        titleStack.Children.Add(TitleText("全部恢复点快照"));
+        titleStack.Children.Add(MutedText("点击卡片选中要还原的恢复点，再点右上角「恢复选中的快照」。", new Thickness(0, 2, 12, 0)));
+        header.Children.Add(titleStack);
         card.Children.Add(header);
 
         card.Children.Add(snapshotHost);
-        snapshotNote.FontSize = 13;
-        snapshotNote.Foreground = BrushOf("TextMuted", "#64748B");
+        snapshotNote.FontSize = 12.5;
+        snapshotNote.Foreground = BrushOf("TextMuted", "#73726B");
         snapshotNote.TextWrapping = TextWrapping.Wrap;
-        snapshotNote.Margin = new Thickness(0, 8, 0, 12);
+        snapshotNote.Margin = new Thickness(0, 6, 0, 0);
         card.Children.Add(snapshotNote);
-
-        restoreSnapBtn.HorizontalAlignment = HorizontalAlignment.Left;
-        card.Children.Add(restoreSnapBtn);
         stack.Children.Add(Card(card));
 
         var recoveryBox = new StackPanel();
         manualRecoverNote.Text = "当前没有中断未完成的操作。";
         manualRecoverNote.FontSize = 13;
-        manualRecoverNote.Foreground = BrushOf("TextMuted", "#64748B");
+        manualRecoverNote.Foreground = BrushOf("TextMuted", "#73726B");
         manualRecoverNote.TextWrapping = TextWrapping.Wrap;
         recoveryBox.Children.Add(manualRecoverNote);
         manualRecoverBtn.Margin = new Thickness(0, 10, 0, 0);
@@ -70,6 +92,21 @@ internal sealed partial class LiveWorkspace
         {
             var items = await Task.Run(readSnapshots);
             if (gen != snapshotGen) return;
+            var baseline = items.FirstOrDefault(x => x.Default && x.Valid);
+            if (baseline != null)
+            {
+                string timeText = DateTimeOffset.TryParse(baseline.Time, out var dt) ? dt.LocalDateTime.ToString("yyyy-MM-dd HH:mm") : baseline.Time;
+                ApplyBadgeStyle(baselineBadge, baselineBadgeText, "已固定 · 受保护", "SuccessSoft", "#EAF6EF", "SuccessBorder", "#C9E5D5", "SuccessText", "#157042");
+                baselineDetail.Text = $"首次恢复点创建于 {timeText}（编号 {baseline.Id}）。任何时候恢复此快照即可回到配置前的原始状态。";
+            }
+            else
+            {
+                ApplyBadgeStyle(baselineBadge, baselineBadgeText, hasPlan ? "未找到基线" : "尚未创建", hasPlan ? "DangerSoft" : "SurfaceMuted", hasPlan ? "#FDECEA" : "#F4F3EF", hasPlan ? "DangerBorder" : "CardBorder", hasPlan ? "#F2C9C5" : "#E6E4DE", hasPlan ? "DangerText" : "TextMuted", hasPlan ? "#B42318" : "#73726B");
+                baselineDetail.Text = hasPlan
+                    ? "未找到首次恢复点记录，请检查 .local/snapshots 目录。"
+                    : "尚未创建首次恢复点；完成第一次「一键配置」时会自动保存本机原始状态。";
+            }
+
             snapshotHost.Children.Clear();
             snapshotPicker = new SnapshotPicker(
                 readSnapshots,

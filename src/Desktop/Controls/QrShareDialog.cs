@@ -122,13 +122,14 @@ internal sealed class QrShareDialog : Window
     {
         this.iosWarning = string.IsNullOrWhiteSpace(iosWarning) ? null : iosWarning.Trim();
         Owner = owner;
+        AppBrand.ApplyWindowChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Title = "局域网扫码导入";
         Width = 448;
         SizeToContent = SizeToContent.Height;
         MaxHeight = Math.Max(460, SystemParameters.WorkArea.Height - 48);
         ResizeMode = ResizeMode.NoResize;
-        Background = TryBrush("AppBg", "#F5F7FB");
+        Background = TryBrush("AppBg", "#F6F6F3");
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13.5;
 
@@ -167,22 +168,22 @@ internal sealed class QrShareDialog : Window
             Text = "用手机扫码即可导入，无需 GitHub 和密码",
             FontSize = 16,
             FontWeight = FontWeights.SemiBold,
-            Foreground = TryBrush("TextPrimary", "#0F172A"),
+            Foreground = TryBrush("TextPrimary", "#141413"),
             Margin = new Thickness(0, 0, 0, 6)
         });
         body.Children.Add(new TextBlock
         {
             Text = "请确认手机与电脑连接同一个 Wi-Fi。此链接关闭窗口或 5 分钟后自动失效。",
             FontSize = 12.5,
-            Foreground = TryBrush("TextMuted", "#64748B"),
+            Foreground = TryBrush("TextMuted", "#73726B"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8)
         });
 
         body.Children.Add(new Border
         {
-            Background = TryBrush("WarnBg", "#FFFBEB"),
-            BorderBrush = TryBrush("WarnBorder", "#FDE68A"),
+            Background = TryBrush("WarningBg", "#FCF2DE"),
+            BorderBrush = TryBrush("WarningBorder", "#ECD9B3"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 8, 10, 8),
@@ -191,30 +192,30 @@ internal sealed class QrShareDialog : Window
             {
                 Text = "安全提示：此链接通过局域网明文 HTTP 传输并包含节点凭据，请勿在公共或不受信任的 Wi-Fi 下使用。",
                 FontSize = 12,
-                Foreground = TryBrush("WarnText", "#92400E"),
+                Foreground = TryBrush("WarningText", "#8A5A00"),
                 TextWrapping = TextWrapping.Wrap
             }
         });
 
-        body.Children.Add(new TextBlock { Text = "目标设备", FontSize = 12.5, Foreground = TryBrush("TextSecondary", "#475569"), Margin = new Thickness(0, 0, 0, 4) });
+        body.Children.Add(new TextBlock { Text = "目标设备", FontSize = 12.5, Foreground = TryBrush("TextSecondary", "#52524C"), Margin = new Thickness(0, 0, 0, 4) });
         body.Children.Add(platformList);
 
         if (this.iosWarning != null)
         {
-            iosWarningBanner.Background = TryBrush("WarnBg", "#FFFBEB");
-            iosWarningBanner.BorderBrush = TryBrush("WarnBorder", "#FDE68A");
+            iosWarningBanner.Background = TryBrush("WarningBg", "#FCF2DE");
+            iosWarningBanner.BorderBrush = TryBrush("WarningBorder", "#ECD9B3");
             iosWarningBanner.Child = new TextBlock
             {
                 Text = this.iosWarning,
                 FontSize = 12,
-                Foreground = TryBrush("WarnText", "#92400E"),
+                Foreground = TryBrush("WarningText", "#8A5A00"),
                 TextWrapping = TextWrapping.Wrap
             };
             body.Children.Add(iosWarningBanner);
             UpdateIosWarningVisibility();
         }
 
-        var ipLabel = new TextBlock { Text = "本机局域网地址（有多个网卡时可切换）", FontSize = 12.5, Foreground = TryBrush("TextSecondary", "#475569"), Margin = new Thickness(0, 0, 0, 4) };
+        var ipLabel = new TextBlock { Text = "本机局域网地址（有多个网卡时可切换）", FontSize = 12.5, Foreground = TryBrush("TextSecondary", "#52524C"), Margin = new Thickness(0, 0, 0, 4) };
         var ipVisibility = ips.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
         ipLabel.Visibility = ipVisibility;
         ipList.Visibility = ipVisibility;
@@ -224,7 +225,7 @@ internal sealed class QrShareDialog : Window
         qrCard = new Border
         {
             Background = Brushes.White,
-            BorderBrush = TryBrush("CardBorder", "#E4EAF2"),
+            BorderBrush = TryBrush("CardBorder", "#E6E4DE"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14),
@@ -243,16 +244,17 @@ internal sealed class QrShareDialog : Window
         urlRow.Children.Add(urlBox);
         body.Children.Add(urlRow);
 
+        if (Application.Current?.TryFindResource("ToggleSwitch") is Style sw) autoCloseBox.Style = sw;
         body.Children.Add(autoCloseBox);
 
-        statusText.Foreground = TryBrush("AccentText", "#0F5E56");
+        statusText.Foreground = TryBrush("AccentText", "#18181B");
         body.Children.Add(statusText);
 
         body.Children.Add(new TextBlock
         {
             Text = "手机扫完一直加载或超时？这通常是 Windows 入站防火墙拦截了临时端口，可直接点下方「导出当前平台文件」发到手机导入。",
             FontSize = 12,
-            Foreground = TryBrush("TextMuted", "#64748B"),
+            Foreground = TryBrush("TextMuted", "#73726B"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 4)
         });
@@ -279,7 +281,7 @@ internal sealed class QrShareDialog : Window
 
         var footerBorder = new Border
         {
-            BorderBrush = TryBrush("CardBorder", "#E4EAF2"),
+            BorderBrush = TryBrush("CardBorder", "#E6E4DE"),
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(24, 12, 24, 16),
             Background = Background,
@@ -319,12 +321,12 @@ internal sealed class QrShareDialog : Window
             if (!hasLanIp || expired || stopped || closed || bindFailed) return;
             if (UiClipboard.TrySetText(urlBox.Text))
             {
-                statusText.Foreground = TryBrush("AccentText", "#0F5E56");
+                statusText.Foreground = TryBrush("AccentText", "#18181B");
                 statusText.Text = "已复制局域网链接（5 分钟内有效）。";
             }
             else
             {
-                statusText.Foreground = TryBrush("DangerText", "#B91C1C");
+                statusText.Foreground = TryBrush("DangerText", "#B42318");
                 statusText.Text = "复制失败：剪贴板正被其他程序占用，请手动选中链接复制。";
             }
         };
@@ -358,7 +360,7 @@ internal sealed class QrShareDialog : Window
             autoCloseBox.Visibility = Visibility.Collapsed;
             ipLabel.Visibility = Visibility.Collapsed;
             ipList.Visibility = Visibility.Collapsed;
-            statusText.Foreground = TryBrush("DangerText", "#B91C1C");
+            statusText.Foreground = TryBrush("DangerText", "#B42318");
             statusText.Text = "未检测到可用局域网 IP（Wi-Fi 或有线网段），无法生成局域网扫码链接。请确认联网或直接点击下方「导出当前平台文件」发到手机导入。";
         }
 
@@ -392,7 +394,7 @@ internal sealed class QrShareDialog : Window
         qrImage.Source = null;
         qrImage.Opacity = 0.25;
         qrCard.Opacity = 0.45;
-        statusText.Foreground = isError ? TryBrush("DangerText", "#B91C1C") : TryBrush("AccentText", "#0F5E56");
+        statusText.Foreground = isError ? TryBrush("DangerText", "#B42318") : TryBrush("AccentText", "#18181B");
         statusText.Text = message;
     }
 
@@ -401,7 +403,7 @@ internal sealed class QrShareDialog : Window
         if (closed || expired || stopped) return false;
         if (ipList.SelectedItem is not string ipText || !IPAddress.TryParse(ipText, out var ip))
         {
-            statusText.Foreground = TryBrush("DangerText", "#B91C1C");
+            statusText.Foreground = TryBrush("DangerText", "#B42318");
             statusText.Text = "所选局域网地址无效，请重新选择网卡或导出文件。";
             return false;
         }
@@ -443,7 +445,7 @@ internal sealed class QrShareDialog : Window
             qrImage.Source = null;
             urlBox.Text = "";
             copyBtn.IsEnabled = false;
-            statusText.Foreground = TryBrush("DangerText", "#B91C1C");
+            statusText.Foreground = TryBrush("DangerText", "#B42318");
             statusText.Text = $"无法在 {ipText} 启动临时分享服务，请切换其他网卡或导出文件。";
             return false;
         }
@@ -486,7 +488,7 @@ internal sealed class QrShareDialog : Window
     {
         if (expired || stopped || closed || bindFailed) return;
         if (left < TimeSpan.Zero) left = TimeSpan.Zero;
-        statusText.Foreground = TryBrush("AccentText", "#0F5E56");
+        statusText.Foreground = TryBrush("AccentText", "#18181B");
         string tail = servedCount > 0 ? $" · 已响应 {servedCount} 次下载" : " · 等待手机扫码…";
         statusText.Text = $"剩余 {Math.Max(0, (int)left.TotalMinutes):D2}:{Math.Max(0, left.Seconds):D2}{tail}";
     }

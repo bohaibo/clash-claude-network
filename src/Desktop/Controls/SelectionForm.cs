@@ -11,11 +11,12 @@ namespace NetworkManager;
 internal sealed partial class SelectionForm : StackPanel
 {
     readonly ComboBox mode = new() { ItemsSource = new[] { "单节点", "双节点", "自动前置组与固定出口", "前置节点与静态出口", "自动前置组与静态出口", "独立静态出口", "从 Secret Gist 导入", "重新应用已保存配置" } };
-    readonly WrapPanel modeBar = new() { Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed };
-    readonly Button tabSingle = new() { Content = "选订阅节点（推荐）", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7), MinHeight = 34 };
-    readonly Button tabImport = new() { Content = "导入配置", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7), MinHeight = 34 };
-    readonly Button tabAdvanced = new() { Content = "链式 / 静态 IP", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7), MinHeight = 34 };
-    readonly Button tabSaved = new() { Content = "已保存配置", Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(14, 7, 14, 7), MinHeight = 34, Visibility = Visibility.Collapsed };
+    readonly Border modeBarWrap = new() { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6), Visibility = Visibility.Collapsed };
+    readonly WrapPanel modeBar = new();
+    readonly Button tabSingle = new() { Content = "选订阅节点（推荐）", Margin = new Thickness(0, 0, 4, 0) };
+    readonly Button tabImport = new() { Content = "导入配置", Margin = new Thickness(0, 0, 4, 0) };
+    readonly Button tabAdvanced = new() { Content = "链式 / 静态 IP", Margin = new Thickness(0, 0, 4, 0) };
+    readonly Button tabSaved = new() { Content = "已保存配置", Visibility = Visibility.Collapsed };
     readonly StackPanel advancedModeBar = new() { Visibility = Visibility.Collapsed };
     readonly ComboBox advExitKind = new() { ItemsSource = new[] { "订阅里的固定节点", "自备静态 IP（SOCKS5 / HTTP）" } };
     sealed record FrontOption(string Name, bool Automatic, string Display);
@@ -25,7 +26,7 @@ internal sealed partial class SelectionForm : StackPanel
     readonly TextBlock singleSubNote = new()
     {
         FontSize = 12.5,
-        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x47, 0x55, 0x69)),
+        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x52, 0x52, 0x4C)),
         Margin = new Thickness(0, 8, 0, 2),
         Visibility = Visibility.Collapsed
     };
@@ -118,7 +119,7 @@ internal sealed partial class SelectionForm : StackPanel
         {
             AutomationProperties.SetName(control, label);
             var line = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-            line.Children.Add(new TextBlock { Text = label, Width = 172, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)), FontSize = 13.5 });
+            line.Children.Add(new TextBlock { Text = label, Width = 172, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3E, 0x3E, 0x39)), FontSize = 13.5 });
             if (ReferenceEquals(control, region))
             {
                 DockPanel.SetDock(regionPicker, Dock.Left);
@@ -150,17 +151,19 @@ internal sealed partial class SelectionForm : StackPanel
         modeBar.Children.Add(tabImport);
         modeBar.Children.Add(tabAdvanced);
         modeBar.Children.Add(tabSaved);
+        if (Application.Current?.TryFindResource("SegmentedContainer") is Style segStyle) modeBarWrap.Style = segStyle;
+        modeBarWrap.Child = modeBar;
         tabSingle.Click += (_, _) => mode.SelectedIndex = 0;
         tabImport.Click += (_, _) => mode.SelectedIndex = 6;
         tabAdvanced.Click += (_, _) => mode.SelectedIndex = lastAdvancedMode is >= 1 and <= 5 ? lastAdvancedMode : 1;
         tabSaved.Click += (_, _) => { if (previousChoice.Items.Count > 0) mode.SelectedIndex = 7; };
-        Children.Add(modeBar);
+        Children.Add(modeBarWrap);
 
         FrameworkElement AdvRow(string label, FrameworkElement control)
         {
             AutomationProperties.SetName(control, label);
             var line = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-            line.Children.Add(new TextBlock { Text = label, Width = 172, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)), FontSize = 13.5 });
+            line.Children.Add(new TextBlock { Text = label, Width = 172, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3E, 0x3E, 0x39)), FontSize = 13.5 });
             line.Children.Add(control);
             advancedModeBar.Children.Add(line);
             return line;
@@ -514,12 +517,12 @@ internal sealed partial class SelectionForm : StackPanel
     }
     void UpdateModeBar(int i)
     {
-        modeBar.Visibility = simplifiedUi ? Visibility.Visible : Visibility.Collapsed;
+        modeBarWrap.Visibility = simplifiedUi ? Visibility.Visible : Visibility.Collapsed;
         if (i is >= 1 and <= 5) lastAdvancedMode = i;
         void Paint(Button btn, bool active)
         {
-            if (active) btn.ClearValue(StyleProperty);
-            else if (Application.Current?.TryFindResource("SecondaryButton") is Style sec) btn.Style = sec;
+            string key = active ? "SegmentedTabActive" : "SegmentedTabButton";
+            if (Application.Current?.TryFindResource(key) is Style st) btn.Style = st;
         }
         Paint(tabSingle, i == 0);
         Paint(tabImport, i == 6);

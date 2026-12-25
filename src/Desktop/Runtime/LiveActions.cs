@@ -371,11 +371,12 @@ internal static class LiveActions
             Width = 560,
             MaxHeight = SystemParameters.WorkArea.Height * 0.94,
             SizeToContent = SizeToContent.Height,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0xF7, 0xFB)),
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF6, 0xF6, 0xF3)),
             FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI"),
             FontSize = 14,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
+        AppBrand.ApplyWindowChrome(window);
         var list = new ComboBox { ItemsSource = Labels };
         var note = new TextBlock { Margin = new Thickness(0, 14, 0, 8) };
         var form = new SelectionForm();
@@ -458,7 +459,8 @@ internal static class LiveActions
                 {
                     snapshots = new SnapshotPicker(WindowsHost.Snapshots, WindowsHost.DeleteSnapshot,
                         id => MessageBox.Show(window, "永久删除快照 " + id + "？", "删除快照",
-                            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
+                            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes,
+                        compactHeight: true);
                     panel.Children.Insert(3, snapshots);
                 }
                 catch { note.Text = "无法读取快照，请检查任务状态和文件权限。"; }

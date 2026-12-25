@@ -1,39 +1,50 @@
 <Window x:Class="NetworkManager.MainWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="网络配置中心  ·  离线演示预览版" Width="1060" Height="730" MinWidth="860" MinHeight="600"
- FontFamily="Microsoft YaHei UI" FontSize="14" Background="#F5F7FB" Foreground="#0F172A"
+ Title="网络配置中心  ·  离线演示预览版" Width="1080" Height="740" MinWidth="880" MinHeight="600"
+ FontFamily="Microsoft YaHei UI" FontSize="14" Background="#F6F6F3" Foreground="#141413"
  WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
   <Style x:Key="Muted" TargetType="TextBlock">
-   <Setter Property="Foreground" Value="#64748B"/><Setter Property="FontSize" Value="13"/>
+   <Setter Property="Foreground" Value="#73726B"/><Setter Property="FontSize" Value="13"/>
    <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="LineHeight" Value="20"/>
   </Style>
   <Style x:Key="Panel" TargetType="Border">
    <Setter Property="Background" Value="White"/><Setter Property="CornerRadius" Value="14"/>
-   <Setter Property="BorderBrush" Value="#E4EAF2"/><Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="BorderBrush" Value="#E6E4DE"/><Setter Property="BorderThickness" Value="1"/>
    <Setter Property="Padding" Value="22,18"/>
   </Style>
  </Window.Resources>
- <Grid Background="#F5F7FB">
+ <Grid Background="#F6F6F3">
   <ContentControl x:Name="LiveHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-  <Grid x:Name="PreviewShell" Background="#F5F7FB">
+  <Grid x:Name="PreviewShell" Background="#F6F6F3">
   <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition/></Grid.ColumnDefinitions>
-  <Border Background="#FFFFFF" BorderBrush="#E6ECF4" BorderThickness="0,0,1,0">
+  <Border Background="#FBFBF9" BorderBrush="#E7E6E0" BorderThickness="0,0,1,0">
   <DockPanel>
-   <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,22,16,20">
-    <Border Background="#0D7A6F" CornerRadius="10" Width="36" Height="36">
-     <Path Stroke="White" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-      HorizontalAlignment="Center" VerticalAlignment="Center" Data="M 1,15 L 1,1 L 17,15 L 17,1 M 5,1 L 12,1 M 5,15 L 12,15"/>
+   <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,20,16,18">
+    <Border CornerRadius="10" Width="38" Height="38" BorderBrush="#38FFFFFF" BorderThickness="1">
+     <Border.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+       <GradientStop Color="#262624" Offset="0"/>
+       <GradientStop Color="#161614" Offset="0.55"/>
+       <GradientStop Color="#10100F" Offset="1"/>
+      </LinearGradientBrush>
+     </Border.Background>
+     <Viewbox Stretch="Uniform">
+      <Canvas Width="32" Height="32">
+       <Path Stroke="#FFFFFF" StrokeThickness="2.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M 21.5,11.2 A 6.6,6.6 0 1 0 21.5,20.8"/>
+       <Ellipse Width="3" Height="3" Canvas.Left="20.9" Canvas.Top="14.5" Fill="#FFFFFF"/>
+      </Canvas>
+     </Viewbox>
     </Border>
     <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
-     <TextBlock Text="网络配置中心" Foreground="#0F172A" FontSize="15.5" FontWeight="Bold"/>
-     <TextBlock Text="离线演示预览版" Foreground="#64748B" FontSize="11.5" Margin="0,1,0,0"/>
+     <TextBlock Text="网络配置中心" Foreground="#141413" FontSize="15.5" FontWeight="Bold"/>
+     <TextBlock Text="离线演示预览版" Foreground="#73726B" FontSize="11.5" Margin="0,1,0,0"/>
     </StackPanel>
    </StackPanel>
    <StackPanel DockPanel.Dock="Bottom" Margin="18,12,18,18">
-    <TextBlock Foreground="#0F5E56" FontSize="12.5" FontWeight="Medium" x:Name="BuildMode" Text="●  离线演示预览"/>
-    <TextBlock Foreground="#64748B" x:Name="VersionLabel" Margin="0,5,0,0" FontSize="12"/>
+    <TextBlock Foreground="#157042" FontSize="12.5" FontWeight="Medium" x:Name="BuildMode" Text="●  离线演示预览"/>
+    <TextBlock Foreground="#73726B" x:Name="VersionLabel" Margin="0,5,0,0" FontSize="12"/>
    </StackPanel>
    <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" Margin="10,0" SelectionChanged="Navigate"
             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="功能导航">
@@ -44,20 +55,20 @@
     </ListBox.Template>
     <ListBox.ItemContainerStyle>
      <Style TargetType="ListBoxItem">
-      <Setter Property="Foreground" Value="#475569"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#52524C"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-       <Border x:Name="Row" Padding="12,10" Margin="0,2" CornerRadius="9" Background="Transparent">
+       <Border x:Name="Row" Padding="12,10" Margin="0,2" CornerRadius="10" Background="Transparent">
         <Grid>
-         <Border x:Name="Bar" Width="3" Height="16" CornerRadius="2" Background="#0D7A6F" HorizontalAlignment="Left" Margin="-8,0,0,0" Visibility="Collapsed"/>
-         <StackPanel Orientation="Horizontal">
-          <TextBlock Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="15.5" Width="28" VerticalAlignment="Center"/>
+         <Border x:Name="Bar" Width="3" Height="16" CornerRadius="2" Background="#18181B" HorizontalAlignment="Left" Margin="-9,0,0,0" Visibility="Collapsed"/>
+         <StackPanel Orientation="Horizontal" Margin="2,0,0,0">
+          <TextBlock Text="{Binding Icon}" FontFamily="{DynamicResource IconFont}" FontSize="15.5" Width="26" VerticalAlignment="Center"/>
           <TextBlock Text="{Binding Name}" FontSize="14" VerticalAlignment="Center"/>
          </StackPanel>
         </Grid>
        </Border>
        <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F1F5F9"/></Trigger>
-        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F7F4"/><Setter Property="Foreground" Value="#0F5E56"/><Setter Property="FontWeight" Value="SemiBold"/><Setter TargetName="Bar" Property="Visibility" Value="Visible"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F1F0EC"/><Setter Property="Foreground" Value="#141413"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#18181B"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
        </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
      </Style>
@@ -71,7 +82,7 @@
     <Button DockPanel.Dock="Right" Content="版本与说明" Click="Help" Style="{DynamicResource SecondaryButton}" FontSize="13" Padding="14,7"/>
     <Button DockPanel.Dock="Right" x:Name="Machine" Content="本机操作" Margin="0,0,10,0" Visibility="Collapsed"/>
     <Button DockPanel.Dock="Right" x:Name="ReleaseHint" Content="发现新版" Click="Help" Margin="0,0,10,0" Visibility="Collapsed"/>
-    <TextBlock x:Name="Heading" FontSize="22" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
+    <TextBlock x:Name="Heading" FontSize="22" FontWeight="Bold" Foreground="#141413" VerticalAlignment="Center"/>
    </DockPanel>
    <ScrollViewer Grid.Row="1" x:Name="Home" VerticalScrollBarVisibility="Auto">
     <StackPanel>
@@ -79,19 +90,19 @@
       <Grid>
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="0.52*"/></Grid.ColumnDefinitions>
        <StackPanel>
-        <TextBlock x:Name="BuildHeading" Text="离线演示预览版  ·  不修改本机网络" Foreground="#0F5E56" FontWeight="SemiBold" FontSize="13"/>
-        <TextBlock Text="程序环境自检与演示" FontSize="25" FontWeight="Bold" Foreground="#0F172A" Margin="0,10,0,8"/>
-        <TextBlock Text="当前运行的是离线预览版，仅用于体验界面与运行离线演练，不读取订阅也不修改系统。&#10;如需真实配置你的电脑，请下载正式版压缩包。" Foreground="#475569" TextWrapping="Wrap" LineHeight="22"/>
+        <TextBlock x:Name="BuildHeading" Text="离线演示预览版  ·  不修改本机网络" Foreground="#52524C" FontWeight="SemiBold" FontSize="13"/>
+        <TextBlock Text="程序环境自检与演示" FontSize="25" FontWeight="Bold" Foreground="#141413" Margin="0,10,0,8"/>
+        <TextBlock Text="当前运行的是离线预览版，仅用于体验界面与运行离线演练，不读取订阅也不修改系统。&#10;如需真实配置你的电脑，请下载正式版压缩包。" Foreground="#52524C" TextWrapping="Wrap" LineHeight="22"/>
         <Button x:Name="RunCheck" Content="开始自检" Click="CheckNow" HorizontalAlignment="Left" Margin="0,18,0,0"/>
        </StackPanel>
        <Viewbox Grid.Column="1" MaxHeight="168" Margin="8,0,0,0">
         <Canvas Width="214" Height="166">
-         <Ellipse Width="154" Height="154" Canvas.Left="30" Canvas.Top="6" Stroke="#91CFC2" StrokeDashArray="3 4"/>
-         <Ellipse Width="116" Height="116" Canvas.Left="49" Canvas.Top="25" Fill="#BCE8DF"/>
-         <Path Stroke="#5CAB9D" StrokeThickness="2" Data="M 17,52 L 107,84 L 184,30 M 46,139 L 107,84 L 192,120"/>
-         <Path Fill="#176B63" Data="M107,32 L149,48 L149,78 Q149,112 107,134 Q65,112 65,78 L65,48 Z"/>
+         <Ellipse Width="154" Height="154" Canvas.Left="30" Canvas.Top="6" Stroke="#D5D2C9" StrokeDashArray="3 4"/>
+         <Ellipse Width="116" Height="116" Canvas.Left="49" Canvas.Top="25" Fill="#ECEBE6"/>
+         <Path Stroke="#A8A69E" StrokeThickness="2" Data="M 17,52 L 107,84 L 184,30 M 46,139 L 107,84 L 192,120"/>
+         <Path Fill="#18181B" Data="M107,32 L149,48 L149,78 Q149,112 107,134 Q65,112 65,78 L65,48 Z"/>
          <Path Stroke="White" StrokeThickness="6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M88,81 L102,95 L127,68"/>
-         <Path Fill="#FAFFFE" Stroke="#459B90" StrokeThickness="3" Data="M10,52 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0 M177,30 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0 M39,139 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0 M185,120 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0"/>
+         <Path Fill="#FFFFFF" Stroke="#52524C" StrokeThickness="3" Data="M10,52 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0 M177,30 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0 M39,139 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0 M185,120 a7,7 0 1 1 14,0 a7,7 0 1 1 -14,0"/>
         </Canvas>
        </Viewbox>
       </Grid>
@@ -103,7 +114,7 @@
        <ItemsControl x:Name="Results" Margin="0,10,0,0">
         <ItemsControl.ItemTemplate><DataTemplate>
          <DockPanel Margin="0,8">
-          <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Foreground="#17675F"/>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Foreground="#18181B" FontWeight="Medium"/>
           <TextBlock Text="{Binding Label}"/>
          </DockPanel>
         </DataTemplate></ItemsControl.ItemTemplate>
@@ -112,7 +123,7 @@
      </Border>
      <Border Style="{StaticResource Panel}">
       <DockPanel>
-       <Button DockPanel.Dock="Right" x:Name="HealthLink" Content="打开演练  →" Click="Browse" Background="#E8EFF6" Foreground="#224564" Padding="15,8"/>
+       <Button DockPanel.Dock="Right" x:Name="HealthLink" Content="打开演练  →" Click="Browse" Background="#F0EFEA" Foreground="#18181B" Padding="15,8"/>
        <StackPanel><TextBlock Text="网络验收与故障恢复" FontSize="16" FontWeight="Bold"/>
         <TextBlock x:Name="PriorityText" Text="仅模拟，不中断本机网络" Margin="0,5,0,0" Style="{StaticResource Muted}"/></StackPanel>
       </DockPanel>
@@ -123,21 +134,21 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <ScrollViewer MaxHeight="{Binding ActualHeight, ElementName=Page}" VerticalScrollBarVisibility="Auto">
     <StackPanel>
-     <TextBlock x:Name="Description" TextWrapping="Wrap" LineHeight="23" Foreground="#39516A"/>
-     <Border x:Name="AuditPanel" Visibility="Collapsed" Background="#D9F2ED" CornerRadius="14" Padding="20,15" Margin="0,12,0,0">
+     <TextBlock x:Name="Description" TextWrapping="Wrap" LineHeight="23" Foreground="#52524C"/>
+     <Border x:Name="AuditPanel" Visibility="Collapsed" Background="#F0EFEA" BorderBrush="#E4E2DB" BorderThickness="1" CornerRadius="14" Padding="20,15" Margin="0,12,0,0">
       <StackPanel>
        <DockPanel>
-        <Button DockPanel.Dock="Right" Click="GoLogs" Background="#ECFBF8" Foreground="#165C54" Padding="11,5" Content="查看日志 →"/>
-        <TextBlock Text="网络验收  ·  离线样例" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" Foreground="#165C54"/>
+        <Button DockPanel.Dock="Right" Click="GoLogs" Background="#FFFFFF" Foreground="#18181B" BorderBrush="#D7D5CE" BorderThickness="1" Padding="11,5" Content="查看日志 →"/>
+        <TextBlock Text="网络验收  ·  离线样例" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" Foreground="#141413"/>
        </DockPanel>
-       <TextBlock Text="实际完整演练需要管理员权限，会短暂中断公网。此处仅模拟，不操作本机网络。" Foreground="#365B60" FontSize="13" Margin="0,6,0,11" TextWrapping="Wrap"/>
+       <TextBlock Text="实际完整演练需要管理员权限，会短暂中断公网。此处仅模拟，不操作本机网络。" Foreground="#52524C" FontSize="13" Margin="0,6,0,11" TextWrapping="Wrap"/>
        <DockPanel>
         <Button x:Name="RunAudit" DockPanel.Dock="Right" Content="运行样例" Click="AuditClick" Margin="10,0,0,0"/>
         <ComboBox x:Name="AuditCases" AutomationProperties.Name="网络验收场景" Padding="9,7" VerticalAlignment="Center"/>
        </DockPanel>
-       <TextBlock x:Name="AuditState" FontWeight="Bold" TextWrapping="Wrap" Foreground="#165C54" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
+       <TextBlock x:Name="AuditState" FontWeight="Bold" TextWrapping="Wrap" Foreground="#141413" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
        <WrapPanel x:Name="Recommendations"/>
-       <TextBlock x:Name="AuditDetails" Foreground="#365B60" TextWrapping="Wrap" LineHeight="21" Margin="0,4,0,0"/>
+       <TextBlock x:Name="AuditDetails" Foreground="#52524C" TextWrapping="Wrap" LineHeight="21" Margin="0,4,0,0"/>
        <Button x:Name="RetryGuard" Content="重试指定样例恢复" Visibility="Collapsed" Click="RetryGuardClick" Margin="0,8,0,0" HorizontalAlignment="Left"/>
       </StackPanel>
      </Border>
@@ -145,7 +156,7 @@
       <StackPanel>
        <DockPanel>
         <Button DockPanel.Dock="Right" Click="ExportClick" Content="导出脱敏诊断包" Padding="12,8" Margin="8,0,0,0"/>
-        <Button DockPanel.Dock="Right" Click="RefreshLog" Content="刷新" Padding="11,8" Background="#E1EEEC" Foreground="#245D5B" Margin="8,0,0,0"/>
+        <Button DockPanel.Dock="Right" Click="RefreshLog" Content="刷新" Padding="11,8" Background="#F0EFEA" Foreground="#18181B" Margin="8,0,0,0"/>
         <ComboBox x:Name="LogMode" Padding="7,6" SelectionChanged="LogChanged" AutomationProperties.Name="日志类别"/>
        </DockPanel>
        <ComboBox x:Name="RecordList" Padding="7,5" Visibility="Collapsed" Margin="0,8,0,0" SelectionChanged="RecordChanged" AutomationProperties.Name="本地历史记录"/>
@@ -153,16 +164,16 @@
         <ComboBox x:Name="CleanType" Padding="7,5" Width="115" AutomationProperties.Name="清理类别" SelectionChanged="ResetClean"/>
         <ComboBox x:Name="Age" Padding="7,5" Width="90" Margin="6,0" AutomationProperties.Name="保留天数" SelectionChanged="ResetClean"/>
         <Button Click="ScanClick" Content="预览" Padding="12,6"/>
-        <Button x:Name="CleanConfirm" IsEnabled="False" Click="CleanClick" Margin="6,0,0,0" Content="永久删除样例" Background="#A34333" Padding="12,6"/>
+        <Button x:Name="CleanConfirm" IsEnabled="False" Click="CleanClick" Margin="6,0,0,0" Content="永久删除样例" Background="#B42318" Padding="12,6"/>
        </WrapPanel>
        <Expander x:Name="Routine" Header="常规任务日志" IsExpanded="False" Visibility="Collapsed">
         <TextBox x:Name="RoutineText" IsReadOnly="True" Height="96" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"/>
        </Expander>
        <TextBox x:Name="LogText" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="155"
-           BorderThickness="0" Background="#F4F7FA" Padding="10,6" Margin="0,10,0,0" AutomationProperties.Name="本地记录详情"/>
+           BorderThickness="0" Background="#F4F3EF" Padding="10,6" Margin="0,10,0,0" AutomationProperties.Name="本地记录详情"/>
        <DockPanel Margin="0,8,0,0">
-        <Button x:Name="OpenLogs" DockPanel.Dock="Right" Click="OpenLogFolder" Content="打开目录" Padding="10,5" Background="#E1EEEC" Foreground="#245D5B"/>
-        <TextBlock x:Name="LogNote" TextWrapping="Wrap" FontSize="13" Foreground="#39516A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+        <Button x:Name="OpenLogs" DockPanel.Dock="Right" Click="OpenLogFolder" Content="打开目录" Padding="10,5" Background="#F0EFEA" Foreground="#18181B"/>
+        <TextBlock x:Name="LogNote" TextWrapping="Wrap" FontSize="13" Foreground="#52524C" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
        </DockPanel>
       </StackPanel>
      </Border>
@@ -235,9 +246,9 @@
        <TextBlock x:Name="GroupNotice" Margin="0,10,0,0" Style="{StaticResource Muted}"/>
       </StackPanel>
      </Border>
-     <Border x:Name="MaintenanceLab" Visibility="Collapsed" Background="#D9F2ED" CornerRadius="14" Padding="20,15" Margin="0,14,0,0">
+     <Border x:Name="MaintenanceLab" Visibility="Collapsed" Background="#F0EFEA" BorderBrush="#E4E2DB" BorderThickness="1" CornerRadius="14" Padding="20,15" Margin="0,14,0,0">
       <StackPanel>
-       <TextBlock x:Name="TrialHeading" FontWeight="Bold" FontSize="17" Foreground="#165C54" Margin="0,0,0,10"/>
+       <TextBlock x:Name="TrialHeading" FontWeight="Bold" FontSize="17" Foreground="#141413" Margin="0,0,0,10"/>
        <DockPanel>
         <Button x:Name="RunTrial" DockPanel.Dock="Right" Content="运行离线演练" Click="TrialClick" Margin="12,0,0,0"/>
         <ComboBox x:Name="TrialMode" Padding="8,6" VerticalAlignment="Center" SelectionChanged="ResetTrial"/>
@@ -248,15 +259,15 @@
         <TextBox x:Name="Interval" Text="1" Width="48" Padding="6,4" Margin="6,0" MaxLength="3" AutomationProperties.Name="间隔天数"/>
         <TextBlock Text="天" VerticalAlignment="Center"/>
         <TextBox x:Name="AtTime" Text="13:00" Width="76" Padding="6,4" Margin="8,0" MaxLength="5" AutomationProperties.Name="更新时间"/>
-        <TextBlock Text="仅用于本次演练" VerticalAlignment="Center" Foreground="#39516A"/>
+        <TextBlock Text="仅用于本次演练" VerticalAlignment="Center" Foreground="#52524C"/>
        </WrapPanel>
-       <TextBlock x:Name="TrialResult" Foreground="#165C54" TextWrapping="Wrap" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
+       <TextBlock x:Name="TrialResult" Foreground="#141413" TextWrapping="Wrap" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
      </Border>
      <Expander x:Name="IntegrationMore" Visibility="Collapsed" Header="Windows 与 Clash 部署演练" Margin="0,12,0,0">
-     <Border x:Name="IntegrationLab" Visibility="Collapsed" Background="#D9F2ED" CornerRadius="14" Padding="22,17" Margin="0,14,0,0">
+     <Border x:Name="IntegrationLab" Visibility="Collapsed" Background="#F0EFEA" BorderBrush="#E4E2DB" BorderThickness="1" CornerRadius="14" Padding="22,17" Margin="0,14,0,0">
       <StackPanel>
-       <TextBlock Text="Windows 与 Clash  ·  离线演练" FontWeight="Bold" FontSize="17" Foreground="#165C54" Margin="0,0,0,12"/>
+       <TextBlock Text="Windows 与 Clash  ·  离线演练" FontWeight="Bold" FontSize="17" Foreground="#141413" Margin="0,0,0,12"/>
        <DockPanel>
         <Button x:Name="Simulate" DockPanel.Dock="Right" Content="运行演练" Click="SimulateClick" Margin="14,0,0,0"/>
         <ComboBox x:Name="Scenarios" Padding="10,7" VerticalAlignment="Center" SelectionChanged="ScenarioChanged">
@@ -268,18 +279,18 @@
          <ComboBoxItem Content="防火墙写入失败"/>
         </ComboBox>
        </DockPanel>
-       <TextBlock x:Name="SimulationResult" Foreground="#165C54" FontWeight="Bold" TextWrapping="Wrap" Margin="0,12,0,0"/>
-       <TextBlock x:Name="Trace" Foreground="#365B60" TextWrapping="Wrap" LineHeight="22" Margin="0,5,0,0"/>
+       <TextBlock x:Name="SimulationResult" Foreground="#141413" FontWeight="Bold" TextWrapping="Wrap" Margin="0,12,0,0"/>
+       <TextBlock x:Name="Trace" Foreground="#52524C" TextWrapping="Wrap" LineHeight="22" Margin="0,5,0,0"/>
       </StackPanel>
      </Border>
      </Expander>
-     <Border x:Name="ConfigLab" Visibility="Collapsed" Background="#D9F2ED" CornerRadius="14" Padding="22,16" Margin="0,14,0,0">
+     <Border x:Name="ConfigLab" Visibility="Collapsed" Background="#F0EFEA" BorderBrush="#E4E2DB" BorderThickness="1" CornerRadius="14" Padding="22,16" Margin="0,14,0,0">
       <StackPanel>
        <DockPanel>
         <Button x:Name="Generate" DockPanel.Dock="Right" Content="离线生成" Click="GenerateClick" Margin="14,0,0,0"/>
         <ComboBox x:Name="Modes" Padding="10,7" VerticalAlignment="Center" SelectionChanged="ChangeMode"/>
        </DockPanel>
-       <TextBlock x:Name="Outcome" Foreground="#165C54" FontWeight="Bold" Margin="0,10,0,0" TextWrapping="Wrap"/>
+       <TextBlock x:Name="Outcome" Foreground="#141413" FontWeight="Bold" Margin="0,10,0,0" TextWrapping="Wrap"/>
        <Expander x:Name="Details" Visibility="Collapsed" Header="查看字段变化" Margin="0,8,0,0">
         <ListView x:Name="Changes" Height="140" BorderThickness="0">
          <ListView.View><GridView>
@@ -292,19 +303,19 @@
        </Expander>
       </StackPanel>
      </Border>
-     <Border x:Name="Lab" Visibility="Collapsed" Background="#D9F2ED" CornerRadius="14" Padding="22,18" Margin="0,17,0,0">
+     <Border x:Name="Lab" Visibility="Collapsed" Background="#F0EFEA" BorderBrush="#E4E2DB" BorderThickness="1" CornerRadius="14" Padding="22,18" Margin="0,17,0,0">
       <DockPanel>
        <Button x:Name="Exercise" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="14,0,0,0" Content="运行离线演练" Click="ExerciseClick"/>
        <StackPanel>
-        <TextBlock Text="恢复演练  ·  模拟环境" Foreground="#165C54" FontWeight="Bold" FontSize="17"/>
+        <TextBlock Text="恢复演练  ·  模拟环境" Foreground="#141413" FontWeight="Bold" FontSize="17"/>
         <TextBlock x:Name="Summary" Text="固定首次快照，模拟脚本移除中断，再重新载入事务并核对订阅。" TextWrapping="Wrap" LineHeight="22" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
        </StackPanel>
       </DockPanel>
      </Border>
      <Border Style="{StaticResource Panel}" Margin="0,17" Padding="14,11">
       <DockPanel>
-       <TextBlock Text="筛选" Foreground="#526980" Margin="0,0,12,0"/>
-       <TextBlock x:Name="Count" DockPanel.Dock="Right" Foreground="#526980"/>
+       <TextBlock Text="筛选" Foreground="#73726B" Margin="0,0,12,0"/>
+       <TextBlock x:Name="Count" DockPanel.Dock="Right" Foreground="#73726B"/>
        <TextBox x:Name="Search" BorderThickness="0" TextChanged="Filter" AutomationProperties.Name="按名称或编号筛选" Margin="0,0,10,0"/>
       </DockPanel>
      </Border>
@@ -314,7 +325,7 @@
      <ListBox x:Name="Entries" BorderThickness="0" AutomationProperties.Name="功能条目" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
       <ListBox.ItemTemplate><DataTemplate>
        <StackPanel Orientation="Horizontal" Margin="12,9">
-        <TextBlock Text="{Binding Id}" FontFamily="Consolas" Foreground="#1B7165" Width="55" VerticalAlignment="Center"/>
+        <TextBlock Text="{Binding Id}" FontFamily="Consolas" Foreground="#18181B" Width="55" VerticalAlignment="Center"/>
         <TextBlock Text="{Binding Title}" TextWrapping="Wrap" MaxWidth="420"/>
        </StackPanel>
       </DataTemplate></ListBox.ItemTemplate>

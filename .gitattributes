@@ -1,2 +1,3 @@
 # The embedded offline bundle is byte-verified against bundle.json.
 src/Core/Integration/Addon/** -text
+*.ico binary

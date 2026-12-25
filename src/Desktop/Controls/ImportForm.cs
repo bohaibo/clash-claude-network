@@ -22,7 +22,7 @@ internal sealed partial class SelectionForm
     {
         Text = "或者在下方粘贴 GitHub Secret Gist 链接读取：",
         FontSize = 12.5,
-        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x64, 0x74, 0x8B)),
+        Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x73, 0x72, 0x6B)),
         Margin = new Thickness(0, 10, 0, 2)
     };
     bool localStaged;

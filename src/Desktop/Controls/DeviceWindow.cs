@@ -17,8 +17,8 @@ internal sealed partial class DeviceWindow : Window
     readonly Func<PrivateGroup[]> groups;
     readonly StackPanel body = new() { Margin = new Thickness(24) }, local = new(), links = new(), advanced = new();
     readonly Expander more = new() { Header = "进阶设置", Margin = new Thickness(0, 12, 0, 0) };
-    readonly TextBlock notice = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 21, Margin = new Thickness(0, 0, 0, 10), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x33, 0x41, 0x55)) },
-        instructions = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 20, Margin = new Thickness(0, 6, 0, 6), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x47, 0x55, 0x69)) };
+    readonly TextBlock notice = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 21, Margin = new Thickness(0, 0, 0, 10), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3E, 0x3E, 0x39)) },
+        instructions = new() { TextWrapping = TextWrapping.Wrap, LineHeight = 20, Margin = new Thickness(0, 6, 0, 6), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x52, 0x52, 0x4C)) };
     readonly TextBox address = new();
     readonly ComboBox choices = new();
     readonly CheckBox include = new() { Content = "同时加密上传本机直连分组" }, remember = new() { Content = "为此绑定保存密码" },
@@ -41,9 +41,10 @@ internal sealed partial class DeviceWindow : Window
     DeviceWindow(Window owner, LocalStore store, Sync sync, Func<PrivateGroup[]> groups)
     {
         Owner = owner; this.sync = sync; this.store = store; this.groups = groups;
+        AppBrand.ApplyWindowChrome(this);
         Title = "多设备同步与导出";
         Width = 540; Height = Math.Min(720, SystemParameters.WorkArea.Height * .9);
-        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0xF7, 0xFB));
+        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF6, 0xF6, 0xF3));
         FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI");
         FontSize = 14;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;

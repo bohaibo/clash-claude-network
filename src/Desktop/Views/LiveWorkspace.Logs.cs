@@ -42,6 +42,9 @@ internal sealed partial class LiveWorkspace
     {
         var stack = new StackPanel();
         var panel = new StackPanel();
+        ApplyStyle(exportDiagBtn, "SoftAccentButton");
+        ApplyStyle(copySummary, "SecondaryButton");
+        ApplyStyle(failedOnly, "CompactToggleSwitch");
         var toolbar = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(exportDiagBtn, Dock.Right);
         toolbar.Children.Add(exportDiagBtn);
@@ -92,7 +95,7 @@ internal sealed partial class LiveWorkspace
         panel.Children.Add(routineExpander);
 
         AutomationProperties.SetName(logText, "本地记录详情");
-        logText.Background = BrushOf("SurfaceMuted", "#F8FAFC");
+        logText.Background = BrushOf("SurfaceMuted", "#F4F3EF");
         panel.Children.Add(logText);
 
         var foot = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
@@ -101,7 +104,7 @@ internal sealed partial class LiveWorkspace
         openLogDirBtn.VerticalAlignment = VerticalAlignment.Center;
         foot.Children.Add(openLogDirBtn);
         logNote.FontSize = 13;
-        logNote.Foreground = BrushOf("TextMuted", "#64748B");
+        logNote.Foreground = BrushOf("TextMuted", "#73726B");
         logNote.VerticalAlignment = VerticalAlignment.Center;
         logNote.TextWrapping = TextWrapping.Wrap;
         foot.Children.Add(logNote);
@@ -133,10 +136,16 @@ internal sealed partial class LiveWorkspace
 
         // Software Update Card
         var updateCard = new StackPanel();
-        updateCard.Children.Add(TitleText($"软件版本与更新（当前 v{Program.Version}）"));
+        var uHeader = new DockPanel();
+        var vPill = Pill("当前 v" + Program.Version, "#F0EFEA", "#18181B", "#D7D5CE");
+        vPill.Margin = new Thickness(0);
+        DockPanel.SetDock(vPill, Dock.Right);
+        uHeader.Children.Add(vPill);
+        uHeader.Children.Add(TitleText("软件版本与更新"));
+        updateCard.Children.Add(uHeader);
         releaseStatus.Text = "启动后会自动检查 GitHub 官方稳定版更新；安装包均使用签名校验。";
         releaseStatus.FontSize = 13.5;
-        releaseStatus.Foreground = BrushOf("TextSecondary", "#475569");
+        releaseStatus.Foreground = BrushOf("TextSecondary", "#52524C");
         releaseStatus.TextWrapping = TextWrapping.Wrap;
         releaseStatus.Margin = new Thickness(0, 6, 0, 12);
         updateCard.Children.Add(releaseStatus);
@@ -149,7 +158,7 @@ internal sealed partial class LiveWorkspace
         uBtns.Children.Add(exportZipBtn);
         updateCard.Children.Add(uBtns);
         packageNote.FontSize = 13;
-        packageNote.Foreground = BrushOf("TextMuted", "#64748B");
+        packageNote.Foreground = BrushOf("TextMuted", "#73726B");
         packageNote.TextWrapping = TextWrapping.Wrap;
         packageNote.Margin = new Thickness(0, 6, 0, 0);
         updateCard.Children.Add(packageNote);
@@ -206,7 +215,7 @@ internal sealed partial class LiveWorkspace
         advBtns.Children.Add(legacySyncBtn);
         diagPanel.Children.Add(advBtns);
         selfCheckText.FontSize = 13;
-        selfCheckText.Foreground = BrushOf("TextSecondary", "#475569");
+        selfCheckText.Foreground = BrushOf("TextSecondary", "#52524C");
         selfCheckText.TextWrapping = TextWrapping.Wrap;
         selfCheckText.Margin = new Thickness(0, 10, 0, 0);
         diagPanel.Children.Add(selfCheckText);

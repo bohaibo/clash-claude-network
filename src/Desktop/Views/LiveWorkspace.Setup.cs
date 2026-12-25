@@ -12,6 +12,25 @@ internal sealed partial class LiveWorkspace
     {
         var stack = new StackPanel();
 
+        // Top 4-Card Live Status Dashboard (V1-inspired)
+        tileNode = CreateStatusTile("当前节点", 0, () =>
+        {
+            if (hasPlan)
+            {
+                setupExpandedByUser = true;
+                ApplySetupCardState(hasPlan);
+            }
+            setupBody.BringIntoView();
+        });
+        tileDrift = CreateStatusTile("状态自动检测", 1, () => nav.SelectedIndex = 1);
+        tileRules = CreateStatusTile("分流规则", 2, () => { nav.SelectedIndex = 1; _ = Dispatcher.BeginInvoke(() => rulesSection?.BringIntoView()); });
+        tileAudit = CreateStatusTile("上次网络验收", 3, () => nav.SelectedIndex = 1);
+        statusTilesGrid.Children.Add(tileNode.Card);
+        statusTilesGrid.Children.Add(tileDrift.Card);
+        statusTilesGrid.Children.Add(tileRules.Card);
+        statusTilesGrid.Children.Add(tileAudit.Card);
+        stack.Children.Add(statusTilesGrid);
+
         // Hero Status Card
         var heroStack = new StackPanel();
         var topRow = new DockPanel();
@@ -27,12 +46,12 @@ internal sealed partial class LiveWorkspace
         topRow.Children.Add(heroBadge);
         heroTitle.FontSize = 19;
         heroTitle.FontWeight = FontWeights.Bold;
-        heroTitle.Foreground = BrushOf("TextPrimary", "#0F172A");
+        heroTitle.Foreground = BrushOf("TextPrimary", "#141413");
         heroTitle.VerticalAlignment = VerticalAlignment.Center;
         topRow.Children.Add(heroTitle);
         heroStack.Children.Add(topRow);
         heroDesc.FontSize = 13.5;
-        heroDesc.Foreground = BrushOf("TextSecondary", "#475569");
+        heroDesc.Foreground = BrushOf("TextSecondary", "#52524C");
         heroDesc.TextWrapping = TextWrapping.Wrap;
         heroDesc.LineHeight = 21;
         heroDesc.Margin = new Thickness(0, 8, 0, 0);
@@ -61,14 +80,14 @@ internal sealed partial class LiveWorkspace
                 Width = 24,
                 Height = 24,
                 CornerRadius = new CornerRadius(12),
-                Background = BrushOf("Accent", "#0D7A6F"),
+                Background = BrushOf("Accent", "#18181B"),
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 1, 9, 0),
                 Child = new TextBlock { Text = steps[i].Step, Foreground = Brushes.White, FontSize = 12, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             };
             var txt = new StackPanel();
-            txt.Children.Add(new TextBlock { Text = steps[i].Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#0F172A") });
-            txt.Children.Add(new TextBlock { Text = steps[i].Detail, FontSize = 12, Foreground = BrushOf("TextSecondary", "#475569"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            txt.Children.Add(new TextBlock { Text = steps[i].Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#141413") });
+            txt.Children.Add(new TextBlock { Text = steps[i].Detail, FontSize = 12, Foreground = BrushOf("TextSecondary", "#52524C"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
             box.Children.Add(num);
             box.Children.Add(txt);
             var cell = Card(box, "SubtleCard", 0);
@@ -91,6 +110,7 @@ internal sealed partial class LiveWorkspace
         {
             setupExpandedByUser = !setupExpandedByUser;
             ApplySetupCardState(hasPlan);
+            if (setupExpandedByUser) UiMotion.Reveal(setupBody, offsetY: 6, durationMs: 150, immediate: fixture);
         };
         formHeader.Children.Add(toggleSetupBtn);
         DockPanel.SetDock(reloadSubsButton, Dock.Right);
@@ -103,10 +123,10 @@ internal sealed partial class LiveWorkspace
         setupCardTitle.Text = "选择你的海外节点";
         setupCardTitle.FontSize = 15.5;
         setupCardTitle.FontWeight = FontWeights.SemiBold;
-        setupCardTitle.Foreground = BrushOf("TextPrimary", "#0F172A");
+        setupCardTitle.Foreground = BrushOf("TextPrimary", "#141413");
         setupCardSubtitle.Text = "新手保持默认「选订阅节点」即可；如需导入配置包或设置链式 / 静态 IP，切换上方模式标签。";
         setupCardSubtitle.FontSize = 13;
-        setupCardSubtitle.Foreground = BrushOf("TextMuted", "#64748B");
+        setupCardSubtitle.Foreground = BrushOf("TextMuted", "#73726B");
         setupCardSubtitle.TextWrapping = TextWrapping.Wrap;
         setupCardSubtitle.LineHeight = 20;
         setupCardSubtitle.Margin = new Thickness(0, 3, 12, 0);
@@ -117,7 +137,7 @@ internal sealed partial class LiveWorkspace
 
         setupBody.Margin = new Thickness(0, 12, 0, 0);
         setupLoadNote.FontSize = 13;
-        setupLoadNote.Foreground = BrushOf("AccentText", "#0F5E56");
+        setupLoadNote.Foreground = BrushOf("AccentText", "#18181B");
         setupLoadNote.TextWrapping = TextWrapping.Wrap;
         setupLoadNote.Margin = new Thickness(0, 0, 0, 8);
         setupBody.Children.Add(setupLoadNote);
@@ -131,7 +151,7 @@ internal sealed partial class LiveWorkspace
         applyButton.Click += async (_, _) => await ApplyNowAsync();
         DockPanel.SetDock(applyButton, Dock.Left);
         ctaRow.Children.Add(applyButton);
-        applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+        applyHint.Foreground = BrushOf("TextMuted", "#73726B");
         ctaRow.Children.Add(applyHint);
         setupBody.Children.Add(ctaRow);
         formPanel.Children.Add(setupBody);
@@ -142,21 +162,41 @@ internal sealed partial class LiveWorkspace
         whatPanel.Children.Add(TitleText("一键配置会帮你完成什么"));
         whatPanel.Children.Add(MutedText("全部变更均保留首次恢复点，随时可以在左侧「快照与恢复」一键还原。", new Thickness(0, 3, 0, 12)));
         var grid = new UniformGrid { Columns = 3 };
-        (string Title, string Desc)[] effects =
+        (string Icon, string Title, string Desc)[] effects =
         [
-            ("固定海外节点分流", "海外流量固定走你选的节点，国内网站自动直连，不乱跳节点。"),
-            ("防漏流严格防火墙", "节点波动时保留国内直连；代理内核停止时自动阻断公网防泄漏。"),
-            ("关闭系统 IPv6", "禁用系统与网卡 IPv6 绑定，减少双栈绕行漏出真实地址的风险。"),
-            ("自动匹配地区与时区", "关闭自动定位与校时，按你选择的出口地区调整时区与区域格式。"),
-            ("清理旧代理冲突", "移除残留系统代理及 Git / npm / Docker 旧代理，统一由 TUN 接管。"),
-            ("浏览器 WebRTC 防护", "为 Chrome、Edge、Firefox 开启可撤销的 WebRTC 防泄漏策略。")
+            ("\uE774", "固定海外节点分流", "海外流量固定走你选的节点，国内网站自动直连，不乱跳节点。"),
+            ("\uEA18", "防漏流严格防火墙", "节点波动时保留国内直连；代理内核停止时自动阻断公网防泄漏。"),
+            ("\uE839", "关闭系统 IPv6", "禁用系统与网卡 IPv6 绑定，减少双栈绕行漏出真实地址的风险。"),
+            ("\uE823", "自动匹配地区与时区", "关闭自动定位与校时，按你选择的出口地区调整时区与区域格式。"),
+            ("\uE74D", "清理旧代理冲突", "移除残留系统代理及 Git / npm / Docker 旧代理，统一由 TUN 接管。"),
+            ("\uE773", "浏览器 WebRTC 防护", "为 Chrome、Edge、Firefox 开启可撤销的 WebRTC 防泄漏策略。")
         ];
+        var iconFont = Application.Current?.TryFindResource("IconFont") as FontFamily ?? new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         for (int idx = 0; idx < effects.Length; idx++)
         {
             var item = effects[idx];
             var mini = new StackPanel();
-            mini.Children.Add(new TextBlock { Text = item.Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#0F172A") });
-            mini.Children.Add(MutedText(item.Desc, new Thickness(0, 4, 0, 0)));
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new Border
+            {
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(7),
+                Background = BrushOf("AccentSoft", "#F0EFEA"),
+                Margin = new Thickness(0, 0, 8, 0),
+                Child = new TextBlock
+                {
+                    Text = item.Icon,
+                    FontFamily = iconFont,
+                    FontSize = 13,
+                    Foreground = BrushOf("AccentText", "#18181B"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+            titleRow.Children.Add(new TextBlock { Text = item.Title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = BrushOf("TextPrimary", "#141413"), VerticalAlignment = VerticalAlignment.Center });
+            mini.Children.Add(titleRow);
+            mini.Children.Add(MutedText(item.Desc, new Thickness(0, 6, 0, 0)));
             var border = Card(mini, "SubtleCard", 0);
             int col = idx % 3;
             border.Margin = new Thickness(col == 0 ? 0 : 5, 0, col == 2 ? 0 : 5, 10);
@@ -205,20 +245,256 @@ internal sealed partial class LiveWorkspace
         setupBody.Visibility = setupExpandedByUser ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    void RenderHero(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending)
+    (Button Card, System.Windows.Shapes.Ellipse Dot, TextBlock Value, TextBlock Detail) CreateStatusTile(string label, int colIndex, Action onClick)
+    {
+        var iconFont = Application.Current?.TryFindResource("IconFont") as FontFamily ?? new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 8,
+            Height = 8,
+            Fill = BrushOf("InputBorder", "#D6D4CC"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        var chevron = new TextBlock
+        {
+            Text = "\uE76C",
+            FontFamily = iconFont,
+            FontSize = 10,
+            Foreground = BrushOf("TextMuted", "#73726B"),
+            Opacity = 0.55,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(chevron, Dock.Right);
+        topRow.Children.Add(chevron);
+        var labelRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        labelRow.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushOf("TextMuted", "#73726B"),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        labelRow.Children.Add(dot);
+        topRow.Children.Add(labelRow);
+
+        var value = new TextBlock
+        {
+            Text = "—",
+            FontSize = 16,
+            FontWeight = FontWeights.Bold,
+            Foreground = BrushOf("TextPrimary", "#141413"),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var detail = new TextBlock
+        {
+            Text = "正在读取…",
+            FontSize = 11.5,
+            Foreground = BrushOf("TextMuted", "#73726B"),
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 17,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+
+        var inner = new StackPanel();
+        inner.Children.Add(topRow);
+        inner.Children.Add(value);
+        inner.Children.Add(detail);
+
+        var card = new Button
+        {
+            Content = inner,
+            Margin = new Thickness(colIndex == 0 ? 0 : 6, 0, colIndex == 3 ? 0 : 6, 0)
+        };
+        ApplyStyle(card, "StatusTileButton");
+        card.Click += (_, _) => onClick();
+        return (card, dot, value, detail);
+    }
+
+    static List<string> CollectDriftItems(LocalState? state)
+    {
+        var list = new List<string>();
+        if (state == null || state.Stale) return list;
+        if (state.Facts.GetValueOrDefault(Topic.Node) == false) list.Add("固定节点偏移");
+        if (state.Facts.GetValueOrDefault(Topic.Service) == false) list.Add("Clash 服务未运行");
+        if (state.Facts.GetValueOrDefault(Topic.Tun) == false) list.Add("TUN 严格路由异常");
+        if (state.Facts.GetValueOrDefault(Topic.Routing) == false) list.Add("分流/IPv6 偏移");
+        if (state.Facts.GetValueOrDefault(Topic.Region) == false) list.Add("系统时区偏移");
+        if (state.Facts.GetValueOrDefault(Topic.WebRtc) == false) list.Add("WebRTC 策略缺失");
+        if (state.Facts.GetValueOrDefault(Topic.Geo) == false) list.Add("本机规则库缺失");
+        if (state.Facts.GetValueOrDefault(Topic.Baseline) == false) list.Add("首次恢复点缺失");
+        return list;
+    }
+
+    void RenderStatusTiles(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending, OverviewMeta meta, List<string> drifts, bool verified)
+    {
+        Brush ok = BrushOf("SuccessText", "#157042");
+        Brush warn = BrushOf("WarningText", "#8A5A00");
+        Brush bad = BrushOf("DangerText", "#B42318");
+        Brush idle = BrushOf("InputBorder", "#D6D4CC");
+
+        // 1. 当前节点
+        if (plan == null)
+        {
+            tileNode.Dot.Fill = idle;
+            tileNode.Value.Text = "尚未配置";
+            tileNode.Value.ToolTip = null;
+            tileNode.Detail.Text = "在下方选择订阅节点即可开始";
+        }
+        else
+        {
+            bool nodeDrifted = state?.Facts.GetValueOrDefault(Topic.Node) == false;
+            string nodeLabel = string.IsNullOrWhiteSpace(plan.Node) ? "已配置节点" : plan.Node;
+            tileNode.Dot.Fill = nodeDrifted ? bad : ok;
+            tileNode.Value.Text = nodeLabel;
+            tileNode.Value.ToolTip = nodeLabel;
+            tileNode.Detail.Text = nodeDrifted
+                ? "当前运行节点已偏离配置，点击展开检查"
+                : $"出口 {plan.Region}{(plan.ConfiguredAt is { } cfgAt ? $" · {cfgAt.LocalDateTime:MM-dd HH:mm} 配置" : "")}";
+        }
+
+        // 2. 状态自动检测
+        if (pending != null)
+        {
+            tileDrift.Dot.Fill = bad;
+            tileDrift.Value.Text = "有未完成恢复";
+            tileDrift.Detail.Text = pending.Title;
+        }
+        else if (plan == null)
+        {
+            tileDrift.Dot.Fill = idle;
+            tileDrift.Value.Text = "等待首次配置";
+            tileDrift.Detail.Text = "配置后每次打开自动对比状态";
+        }
+        else if (drifts.Count > 0)
+        {
+            tileDrift.Dot.Fill = bad;
+            tileDrift.Value.Text = $"检测到 {drifts.Count} 项变化";
+            tileDrift.Detail.Text = string.Join(" · ", drifts.Take(2)) + (drifts.Count > 2 ? " 等" : "");
+        }
+        else if (state == null || state.Stale)
+        {
+            tileDrift.Dot.Fill = warn;
+            tileDrift.Value.Text = "状态待核实";
+            tileDrift.Detail.Text = "暂无法读取当前客户端配置";
+        }
+        else if (verified)
+        {
+            tileDrift.Dot.Fill = ok;
+            tileDrift.Value.Text = "与配置一致";
+            tileDrift.Detail.Text = "节点、TUN 与时区正常 · 验收通过";
+        }
+        else if (state.Last != null && state.Last.Revision != state.Revision)
+        {
+            tileDrift.Dot.Fill = warn;
+            tileDrift.Value.Text = "配置已变更";
+            tileDrift.Detail.Text = "自上次验收后有改动，建议复验";
+        }
+        else
+        {
+            tileDrift.Dot.Fill = ok;
+            tileDrift.Value.Text = "本机一致 · 待验收";
+            tileDrift.Detail.Text = "关键设置与配置一致，尚未运行验收";
+        }
+
+        // 3. 分流规则
+        string schedLine = meta.ScheduleRegistered
+            ? (meta.NextRuleRun is { } next ? $"每 {meta.ScheduleConfig.Days} 天 · 下次 {next:MM-dd HH:mm}" : $"每 {meta.ScheduleConfig.Days} 天 {meta.ScheduleConfig.Time} 自动")
+            : (meta.ScheduleHasFile && meta.ScheduleConfig.Mode == "scheduled" ? "定时更新待重新保存" : "手动更新");
+        if (meta.PendingRuleReview)
+        {
+            tileRules.Dot.Fill = warn;
+            tileRules.Value.Text = "有变更待审核";
+            tileRules.Detail.Text = "规则大幅变动，点击前往人工确认";
+        }
+        else if (meta.LastRuleUpdate?.At is { } ruleAt)
+        {
+            tileRules.Dot.Fill = meta.LastRuleUpdate.State is "已发布" or "无变化" or "仅流量" ? ok : warn;
+            tileRules.Value.Text = $"{ruleAt.LocalDateTime:MM-dd HH:mm} 更新";
+            tileRules.Detail.Text = schedLine;
+        }
+        else if (plan?.ConfiguredAt is { } initAt)
+        {
+            tileRules.Dot.Fill = ok;
+            tileRules.Value.Text = $"{initAt.LocalDateTime:MM-dd HH:mm} 写入";
+            tileRules.Detail.Text = schedLine;
+        }
+        else
+        {
+            tileRules.Dot.Fill = idle;
+            tileRules.Value.Text = "尚未写入";
+            tileRules.Detail.Text = "配置时自动拉取最新国内直连规则";
+        }
+
+        // 4. 上次网络验收
+        if (plan == null)
+        {
+            tileAudit.Dot.Fill = idle;
+            tileAudit.Value.Text = "尚未配置";
+            tileAudit.Detail.Text = "完成配置后自动执行 7 阶段验收";
+        }
+        else if (state?.Last is { } last)
+        {
+            bool fresh = !state.Stale && !last.Simulated && last.Revision == state.Revision && last.At >= state.AppliedAt;
+            var cov = last.Coverage();
+            if (!fresh)
+            {
+                tileAudit.Dot.Fill = warn;
+                tileAudit.Value.Text = "需重新验收";
+                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 早于当前配置变更";
+            }
+            else if (cov == Coverage.Connectivity)
+            {
+                tileAudit.Dot.Fill = warn;
+                tileAudit.Value.Text = "仅连通性检查";
+                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 未测故障保护";
+            }
+            else if (last.Passed(state.Revision, Audit.Version, false))
+            {
+                tileAudit.Dot.Fill = ok;
+                tileAudit.Value.Text = "完整验收通过";
+                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 匹配当前配置";
+            }
+            else
+            {
+                tileAudit.Dot.Fill = bad;
+                tileAudit.Value.Text = "验收未通过";
+                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 点击查看失败阶段";
+            }
+        }
+        else
+        {
+            tileAudit.Dot.Fill = warn;
+            tileAudit.Value.Text = "尚未验收";
+            tileAudit.Detail.Text = "点击前往「网络与规则」运行验收";
+        }
+    }
+
+    void RenderHero(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending, OverviewMeta meta)
     {
         hasPlan = plan != null;
         ApplySetupCardState(hasPlan);
         heroMeta.Children.Clear();
         heroActions.Children.Clear();
+        var drifts = CollectDriftItems(state);
+        bool verified = plan != null && pending == null && state?.Last != null && !state.Stale && !state.Simulated &&
+                        state.Last.At >= state.AppliedAt &&
+                        state.Last.Revision == state.Revision &&
+                        state.Last.Coverage() == Coverage.Full &&
+                        state.Last.Passed(state.Revision, Audit.Version, false);
+
+        RenderStatusTiles(plan, state, pending, meta, drifts, verified);
+
         if (plan != null && pending != null)
         {
-            heroMeta.Children.Add(Pill($"已配置节点 {plan.Node} · {plan.Region}", "#F8FAFC", "#475569", "#E4EAF2"));
-            if (plan.ConfiguredAt is { } previous) heroMeta.Children.Add(Pill($"配置时间 {previous.LocalDateTime:yyyy-MM-dd HH:mm}", "#F8FAFC", "#475569", "#E4EAF2"));
+            heroMeta.Children.Add(Pill($"已配置节点 {plan.Node} · {plan.Region}", "#F4F3EF", "#52524C", "#E6E4DE"));
+            if (plan.ConfiguredAt is { } previous) heroMeta.Children.Add(Pill($"配置时间 {previous.LocalDateTime:yyyy-MM-dd HH:mm}", "#F4F3EF", "#52524C", "#E6E4DE"));
         }
         if (pending != null)
         {
-            ApplyBadgeStyle(heroBadge, heroBadgeText, "需要恢复", "DangerSoft", "#FEF2F2", "DangerBorder", "#FECACA", "DangerText", "#B91C1C");
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "需要恢复", "DangerSoft", "#FDECEA", "DangerBorder", "#F2C9C5", "DangerText", "#B42318");
             heroTitle.Text = "请先处理未完成的恢复记录";
             heroDesc.Text = pending.Detail;
             stepperRow.Visibility = Visibility.Collapsed;
@@ -227,7 +503,7 @@ internal sealed partial class LiveWorkspace
         }
         if (plan == null)
         {
-            ApplyBadgeStyle(heroBadge, heroBadgeText, "尚未配置", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "尚未配置", "WarningBg", "#FCF2DE", "WarningBorder", "#ECD9B3", "WarningText", "#8A5A00");
             heroTitle.Text = "开始配置你的 Windows 网络环境";
             heroDesc.Text = "按下面 3 步操作，即可完成固定海外节点分流、防漏流防火墙、IPv6 关闭与地区时区匹配。首次配置前会自动保存恢复点。";
             stepperRow.Visibility = Visibility.Visible;
@@ -239,21 +515,29 @@ internal sealed partial class LiveWorkspace
         stepperRow.Visibility = Visibility.Collapsed;
         whatCard.Visibility = Visibility.Collapsed;
         moreOps.Visibility = Visibility.Visible;
-        bool verified = state?.Last != null && !state.Stale && !state.Simulated && state.Last.At >= state.AppliedAt &&
-                        state.Last.Revision == state.Revision &&
-                        state.Last.Coverage() == Coverage.Full &&
-                        state.Last.Passed(state.Revision, Audit.Version, false);
-        if (verified)
-            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 验收通过", "AccentSoft", "#E8F7F4", "InfoBorder", "#CCFBF1", "AccentText", "#0F5E56");
+        if (drifts.Count > 0)
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "检测到配置偏移", "DangerSoft", "#FDECEA", "DangerBorder", "#F2C9C5", "DangerText", "#B42318");
+            heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "当前环境与配置不一致" : $"当前节点：{plan.Node}";
+            heroDesc.Text = $"打开软件时检测到以下 {drifts.Count} 项与刚配置完时不同：{string.Join("、", drifts)}。建议前往「网络与规则」核对，或展开下方「更多配置操作」修复。";
+        }
+        else if (verified)
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 验收通过", "SuccessSoft", "#EAF6EF", "SuccessBorder", "#C9E5D5", "SuccessText", "#157042");
+            heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成当前电脑配置" : $"当前节点：{plan.Node}";
+            heroDesc.Text = "当前本机设置与配置一致，且最近一次完整网络验收已通过。你可以随时管理直连、更新规则或恢复快照。";
+        }
         else
-            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 待验收", "WarningBg", "#FFFBEB", "WarningBorder", "#FDE68A", "WarningText", "#92400E");
-        heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成当前电脑配置" : $"当前节点：{plan.Node}";
-        heroDesc.Text = verified
-            ? "当前网络配置已写入，且最近一次完整网络验收已通过。你可以随时在左侧管理直连、更新规则或恢复快照。"
-            : "当前配置已写入，但尚未检测到与当前配置匹配的完整验收记录。建议点击下方按钮执行一次验收。";
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 待验收", "WarningBg", "#FCF2DE", "WarningBorder", "#ECD9B3", "WarningText", "#8A5A00");
+            heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成当前电脑配置" : $"当前节点：{plan.Node}";
+            heroDesc.Text = "当前配置已写入，但尚未检测到与当前配置匹配的完整验收记录。建议点击下方按钮执行一次验收。";
+        }
 
-        if (!string.IsNullOrWhiteSpace(plan.Region)) heroMeta.Children.Add(Pill("出口地区 " + plan.Region, "#E8F7F4", "#0F5E56", "#CCFBF1"));
-        if (plan.ConfiguredAt is { } at) heroMeta.Children.Add(Pill($"配置时间 {at.LocalDateTime:yyyy-MM-dd HH:mm}", "#F8FAFC", "#475569", "#E4EAF2"));
+        if (!string.IsNullOrWhiteSpace(plan.Region)) heroMeta.Children.Add(Pill("出口地区 " + plan.Region, "#F0EFEA", "#18181B", "#D7D5CE"));
+        if (plan.ConfiguredAt is { } at) heroMeta.Children.Add(Pill($"配置时间 {at.LocalDateTime:yyyy-MM-dd HH:mm}", "#F4F3EF", "#52524C", "#E6E4DE"));
+        if (meta.BypassEnabled > 0) heroMeta.Children.Add(Pill($"临时直连 · 已启用 {meta.BypassEnabled} 组", "#F0EFEA", "#18181B", "#D7D5CE"));
+        if (!string.IsNullOrWhiteSpace(plan.SnapshotId)) heroMeta.Children.Add(Pill($"恢复点 {plan.SnapshotId}", "#F4F3EF", "#52524C", "#E6E4DE"));
 
         var goAudit = new Button { Content = "去网络验收", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
         var goRules = new Button { Content = "更新分流规则", Margin = new Thickness(0, 0, 8, 6), Padding = new Thickness(14, 7, 14, 7) };
@@ -318,29 +602,29 @@ internal sealed partial class LiveWorkspace
         applyButton.IsEnabled = !busy && currentPending == null && sourceRevision != null && ready;
         if (busy)
         {
-            applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+            applyHint.Foreground = BrushOf("TextMuted", "#73726B");
             applyHint.Text = "任务正在执行，请稍候…";
         }
         else if (currentPending != null)
         {
-            applyHint.Foreground = BrushOf("DangerText", "#B91C1C");
+            applyHint.Foreground = BrushOf("DangerText", "#B42318");
             applyHint.Text = "请先处理顶部提示的未完成操作。";
         }
         else if (sourceRevision == null)
         {
-            applyHint.Foreground = BrushOf("WarningText", "#92400E");
+            applyHint.Foreground = BrushOf("WarningText", "#8A5A00");
             applyHint.Text = setupForm.IsImportMode
                 ? "请先安装并启动一次 Clash Verge Rev（无需导入机场订阅），再点击「重新检测订阅」即可应用导入的配置。"
                 : "尚未成功读取订阅列表，请先点击「重新检测订阅」。";
         }
         else if (!ready)
         {
-            applyHint.Foreground = BrushOf("WarningText", "#92400E");
+            applyHint.Foreground = BrushOf("WarningText", "#8A5A00");
             applyHint.Text = setupForm.ReadinessHint();
         }
         else
         {
-            applyHint.Foreground = BrushOf("TextMuted", "#64748B");
+            applyHint.Foreground = BrushOf("TextMuted", "#73726B");
             applyHint.Text = "点击后先预览变更清单，再弹出 Windows 管理员授权（完成后自动验收约 1–2 分钟）。";
         }
     }

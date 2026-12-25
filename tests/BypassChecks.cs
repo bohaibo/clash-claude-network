@@ -71,5 +71,27 @@ static partial class MaintenanceChecks
         host.Registry = new([previous.Links[0] with { Script = "missing" }], [], new());
         await Refuse(() => live.Save(off.State.Revision, [item]), "J05 stale script");
         host.Registry = previous;
+
+        // BypassInput smart splitting & normalization checks
+        Check(BypassInput.SplitProcessInputs("dota2.exe, AlienwareAcc.exe").SequenceEqual(["dota2.exe", "AlienwareAcc.exe"]), "BI01 comma split");
+        Check(BypassInput.SplitProcessInputs("dota2.exe uu.exe").SequenceEqual(["dota2.exe", "uu.exe"]), "BI02 exe space split");
+        Check(BypassInput.SplitProcessInputs("dota2 uu").SequenceEqual(["dota2", "uu"]), "BI03 bare space split");
+        Check(BypassInput.SplitProcessInputs("\"C:\\Program Files\\Dota 2\\dota2.exe\" \"D:\\Acc\\My App.exe\"")
+            .SequenceEqual([@"C:\Program Files\Dota 2\dota2.exe", @"D:\Acc\My App.exe"]), "BI04 quoted paths split");
+        Check(BypassInput.SplitProcessInputs("My Game Launcher.exe").SequenceEqual(["My Game Launcher.exe"]), "BI05 keep spaces in exe name");
+        Check(BypassInput.TryNormalizeProcess("dota2", out var p1, out _) && p1 == "dota2.exe", "BI06 auto append exe");
+        Check(BypassInput.TryNormalizeProcess(@"D:\Steam\dota2.exe", out var p2, out _) && p2 == "dota2.exe", "BI07 strip path");
+        Check(!BypassInput.TryNormalizeProcess("chrome.exe", out _, out var e1) && e1.Length > 0, "BI08 reject chrome");
+        Check(!BypassInput.TryNormalizeProcess("Claude.exe", out _, out var e2) && e2.Length > 0, "BI09 reject claude");
+        Check(!BypassInput.TryNormalizeProcess("bad?.exe", out _, out var e3) && e3.Length > 0, "BI10 reject invalid chars");
+        Check(!BypassInput.TryNormalizeProcess("app.lnk", out _, out var e4) && e4.Contains(".exe"), "BI11 reject lnk");
+        Check(BypassInput.IsBlockedProcess("chrome") && BypassInput.IsBlockedProcess("Claude.exe") && !BypassInput.IsBlockedProcess("dota2.exe"), "BI12 blocked helper");
+        Check(BypassInput.TryNormalizeDomain("https://www.Example.invalid:443/path?a=1", out var d1, out _) && d1 == "www.example.invalid", "BI13 strip url");
+        Check(BypassInput.TryNormalizeDomain("*.Example.invalid.", out var d2, out _) && d2 == "+.example.invalid", "BI14 wildcard domain");
+        Check(!BypassInput.TryNormalizeDomain("claude.ai", out _, out _), "BI15 reject protected domain");
+        Check(BypassInput.TryNormalizeIp("192.168.1.5/24", out var i1, out _) && i1 == "192.168.1.0/24", "BI16 cidr normalize");
+        Check(BypassInput.TryNormalizeIp("10.0.0.5", out var i2, out _) && i2 == "10.0.0.5/32", "BI17 single ip /32");
+        Check(!BypassInput.TryNormalizeIp("0.0.0.0/0", out _, out _), "BI18 reject /0");
+        Check(!BypassInput.TryNormalizeIp("198.19.1.1", out _, out _), "BI19 reject fake-ip");
     }
 }

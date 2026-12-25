@@ -18,11 +18,12 @@ internal sealed class ApplyReview : Window
     public ApplyReview(Window owner, string description, ApplyImpact? impact = null, Selection? choice = null)
     {
         Owner = owner;
+        AppBrand.ApplyWindowChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Width = 520;
         SizeToContent = SizeToContent.Height;
         Title = "配置变更预览";
-        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF5, 0xF7, 0xFB));
+        Background = Application.Current?.TryFindResource("AppBg") as System.Windows.Media.Brush ?? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF6, 0xF6, 0xF3));
         FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI");
         FontSize = 14;
         details.Text = description;
@@ -30,7 +31,7 @@ internal sealed class ApplyReview : Window
         var card = new Border
         {
             Background = System.Windows.Media.Brushes.White,
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE4, 0xEA, 0xF2)),
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE6, 0xE4, 0xDE)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(20, 16, 20, 16),
@@ -44,7 +45,7 @@ internal sealed class ApplyReview : Window
         panel.Children.Add(card);
         if (impact != null && choice != null)
         {
-            panel.Children.Add(new TextBlock { Text = impact.Recovery, Margin = new Thickness(4, 14, 4, 8), TextWrapping = TextWrapping.Wrap, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x47, 0x55, 0x69)), FontSize = 13 });
+            panel.Children.Add(new TextBlock { Text = impact.Recovery, Margin = new Thickness(4, 14, 4, 8), TextWrapping = TextWrapping.Wrap, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x52, 0x52, 0x4C)), FontSize = 13 });
             foreach (var group in impact.Compare(choice, DateTimeOffset.UtcNow).GroupBy(r => r.Status))
             {
                 var rows = new TextBlock { TextWrapping = TextWrapping.Wrap, LineHeight = 21, Text = string.Join("\n", group.Select(r => $"{r.Field}    {r.Before ?? "未知"} → {r.After}")) };
@@ -56,7 +57,7 @@ internal sealed class ApplyReview : Window
                 Text = "提示：为防止配置在核对期间变化，本预览 30 秒内有效；超时重新打开确认即可。",
                 Margin = new Thickness(4, 12, 4, 0),
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x64, 0x74, 0x8B)),
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x73, 0x72, 0x6B)),
                 FontSize = 12.5
             });
         }

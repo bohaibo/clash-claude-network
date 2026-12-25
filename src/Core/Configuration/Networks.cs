@@ -18,6 +18,7 @@ internal static class Networks
     static readonly string[] LocalNames = Model.Catalog.Strings("local").Concat(Policy.Strings("legacyLan").Where(v => v.StartsWith("DOMAIN,") || v.StartsWith("DOMAIN-SUFFIX,")).Select(v => v.Split(',')[1])).ToArray();
     static readonly HashSet<string> Tlds = Model.Catalog.Strings("tlds").ToHashSet();
     static readonly HashSet<string> Blocked = Model.Catalog.Strings("blocked").Concat(Policy.Strings("claudeProcesses")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    internal static bool IsBlockedProcess(string process) => Blocked.Contains(process.Trim());
     static readonly Regex DomainPattern = new(@"\A[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\z", RegexOptions.CultureInvariant);
 
     static bool Within(IPNetwork a, IPNetwork b) => a.BaseAddress.AddressFamily == b.BaseAddress.AddressFamily && a.PrefixLength >= b.PrefixLength && b.Contains(a.BaseAddress);

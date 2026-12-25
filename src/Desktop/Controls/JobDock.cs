@@ -16,10 +16,10 @@ namespace NetworkManager;
 internal sealed class JobDock : StackPanel
 {
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) };
-    readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6), FontSize = 13, Foreground = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69)) };
+    readonly TextBlock detail = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6), FontSize = 13, Foreground = new SolidColorBrush(Color.FromRgb(0x52, 0x52, 0x4C)) };
     readonly ProgressBar bar = new() { Height = 7, Maximum = 100, Margin = new Thickness(0, 0, 0, 8) };
     readonly ScrollViewer events = new() { Height = 92, Margin = new Thickness(0, 0, 0, 8) };
-    readonly TextBlock lines = new() { FontSize = 12.5, LineHeight = 19, Foreground = new SolidColorBrush(Color.FromRgb(0x33, 0x41, 0x55)) };
+    readonly TextBlock lines = new() { FontSize = 12.5, LineHeight = 19, Foreground = new SolidColorBrush(Color.FromRgb(0x3E, 0x3E, 0x39)) };
     readonly ScrollViewer log = new() { Height = 110, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly TextBlock output = new() { FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"), FontSize = 12 };
     readonly Expander more = new() { Header = "任务日志" };
@@ -70,7 +70,7 @@ internal sealed class JobDock : StackPanel
         changed = TimeSpan.Zero;
         phaseStart = null;
         phase = "";
-        detail.Foreground = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69));
+        detail.Foreground = new SolidColorBrush(Color.FromRgb(0x52, 0x52, 0x4C));
         bar.ClearValue(ProgressBar.ForegroundProperty);
         elapsed.Restart();
         ShowStatus(admin ? "等待管理员授权" : "正在启动任务");

@@ -14,32 +14,38 @@ internal sealed partial class LiveWorkspace
     {
         var stack = new StackPanel();
 
-        // Card 1: Mobile QR & File Export
+        // Top 2-column row: Mobile QR/File Export & Share Bundle
+        var topGrid = new Grid { Margin = new Thickness(0, 0, 0, 16) };
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition());
+
         var mobileCard = new StackPanel();
-        mobileCard.Children.Add(TitleText("手机扫码或文件导入（无需 GitHub）"));
+        mobileCard.Children.Add(TitleText("手机扫码或文件导入"));
         syncNotice.Text = "正在准备多设备同步状态…";
         syncNotice.FontSize = 13;
-        syncNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        syncNotice.Foreground = BrushOf("TextMuted", "#73726B");
         syncNotice.TextWrapping = TextWrapping.Wrap;
-        syncNotice.Margin = new Thickness(0, 4, 0, 12);
+        syncNotice.Margin = new Thickness(0, 5, 0, 12);
         mobileCard.Children.Add(syncNotice);
 
         var mBtns = new WrapPanel();
-        qrShareBtn.Margin = new Thickness(0, 0, 10, 6);
-        exportAndroidBtn.Margin = new Thickness(0, 0, 10, 6);
+        qrShareBtn.Margin = new Thickness(0, 0, 8, 6);
+        exportAndroidBtn.Margin = new Thickness(0, 0, 8, 6);
         exportIosBtn.Margin = new Thickness(0, 0, 0, 6);
         mBtns.Children.Add(qrShareBtn);
         mBtns.Children.Add(exportAndroidBtn);
         mBtns.Children.Add(exportIosBtn);
         mobileCard.Children.Add(mBtns);
-        stack.Children.Add(Card(mobileCard));
+        var mobileBorder = Card(mobileCard, "Card", 0);
+        SetColumn(mobileBorder, 0);
+        topGrid.Children.Add(mobileBorder);
 
-        // Card 2: One-Click Passwordless Share Bundle (.nmcfg)
         var bundleCard = new StackPanel();
         bundleCard.Children.Add(TitleText("打包分享给其他电脑（.nmcfg）"));
-        bundleCard.Children.Add(MutedText("一键打包当前节点、出口地区和全部「临时直连」分组为一个 .nmcfg 文件，不需要 GitHub 也不需要设密码。", new Thickness(0, 4, 0, 12)));
+        bundleCard.Children.Add(MutedText("一键打包当前节点、出口地区和全部「临时直连」分组，不需要 GitHub 也不需要设密码。", new Thickness(0, 5, 0, 12)));
         var bBtns = new WrapPanel();
-        exportBundleBtn.Margin = new Thickness(0, 0, 10, 6);
+        exportBundleBtn.Margin = new Thickness(0, 0, 8, 6);
         var goImportBtn = new Button { Content = "去导入配置包", Margin = new Thickness(0, 0, 0, 6) };
         ApplyStyle(goImportBtn, "SecondaryButton");
         goImportBtn.Click += (_, _) =>
@@ -52,9 +58,12 @@ internal sealed partial class LiveWorkspace
         bBtns.Children.Add(exportBundleBtn);
         bBtns.Children.Add(goImportBtn);
         bundleCard.Children.Add(bBtns);
-        bundleNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        bundleNotice.Foreground = BrushOf("TextMuted", "#73726B");
         bundleCard.Children.Add(bundleNotice);
-        stack.Children.Add(Card(bundleCard));
+        var bundleBorder = Card(bundleCard, "Card", 0);
+        SetColumn(bundleBorder, 2);
+        topGrid.Children.Add(bundleBorder);
+        stack.Children.Add(topGrid);
 
         // Card 3: One-Step Passwordless Gist Sync
         var gistCard = new StackPanel();
@@ -74,20 +83,22 @@ internal sealed partial class LiveWorkspace
         AutomationProperties.SetName(foundGists, "已找到的 Gist 列表");
         gistCard.Children.Add(foundGists);
 
-        syncPlainDirect.Margin = new Thickness(0, 10, 0, 6);
-        syncAutoRules.Margin = new Thickness(0, 0, 0, 12);
+        ApplyStyle(syncPlainDirect, "ToggleSwitch");
+        ApplyStyle(syncAutoRules, "ToggleSwitch");
+        syncPlainDirect.Margin = new Thickness(0, 10, 0, 8);
+        syncAutoRules.Margin = new Thickness(0, 0, 0, 14);
         gistCard.Children.Add(syncPlainDirect);
         gistCard.Children.Add(syncAutoRules);
 
         syncPublishBtn.HorizontalAlignment = HorizontalAlignment.Left;
         gistCard.Children.Add(syncPublishBtn);
-        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Foreground = BrushOf("TextMuted", "#73726B");
         gistCard.Children.Add(gistNotice);
         gistCard.Children.Add(syncLinksRow);
 
         var authBox = new StackPanel();
         authHint.FontSize = 12.5;
-        authHint.Foreground = BrushOf("TextMuted", "#64748B");
+        authHint.Foreground = BrushOf("TextMuted", "#73726B");
         authHint.TextWrapping = TextWrapping.Wrap;
         authHint.Margin = new Thickness(0, 0, 0, 8);
         authBox.Children.Add(authHint);
@@ -194,7 +205,7 @@ internal sealed partial class LiveWorkspace
         {
             syncSource = null;
             syncBinding = null;
-            syncNotice.Foreground = BrushOf("TextMuted", "#64748B");
+            syncNotice.Foreground = BrushOf("TextMuted", "#73726B");
             syncNotice.Text = "完成「一键配置」后即可导出手机配置、配置包和同步 Gist。";
             return;
         }
@@ -203,7 +214,7 @@ internal sealed partial class LiveWorkspace
         syncSource = value.Preview;
         syncBinding = value.Binding;
         SetSyncButtons(!busy);
-        syncNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+        syncNotice.Foreground = BrushOf("AccentText", "#18181B");
         syncNotice.Text = value.Preview.Geo != null
             ? "当前配置已就绪，可扫码导入手机、导出免密码配置包，或一步同步到 GitHub Gist。"
             : "当前配置已就绪（缺少地理数据，仅支持 Android 导出与扫码）。";
@@ -214,7 +225,7 @@ internal sealed partial class LiveWorkspace
             RenderSyncLinks(new GistLink(syncBinding.Page), syncBinding.Platforms);
             if (syncBinding.Auto && !value.GlobalSync)
             {
-                gistNotice.Foreground = BrushOf("WarningText", "#92400E");
+                gistNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                 gistNotice.Text = "提示：「网络与规则」中的全局自动同步当前已关闭，规则更新后暂不会自动同步手机订阅。";
             }
         }
@@ -231,12 +242,12 @@ internal sealed partial class LiveWorkspace
             {
                 if (UiClipboard.TrySetText(value))
                 {
-                    gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                    gistNotice.Foreground = BrushOf("AccentText", "#18181B");
                     gistNotice.Text = "已复制：" + label + "。";
                 }
                 else
                 {
-                    gistNotice.Foreground = BrushOf("WarningText", "#92400E");
+                    gistNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                     gistNotice.Text = "剪贴板正被其他程序占用，请稍后重试。";
                 }
             };
@@ -259,7 +270,7 @@ internal sealed partial class LiveWorkspace
                 gistUrlBox.Clear();
                 await RefreshSyncAsync();
             }
-            catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "解除绑定失败，请刷新后重试。"; }
+            catch { gistNotice.Foreground = BrushOf("DangerText", "#B42318"); gistNotice.Text = "解除绑定失败，请刷新后重试。"; }
             finally
             {
                 unbind.IsEnabled = !busy;
@@ -292,7 +303,7 @@ internal sealed partial class LiveWorkspace
                     if (built.Manual.Length > 0)
                     {
                         iosWarning = FormatIosManualWarning(built.Manual);
-                        syncNotice.Foreground = BrushOf("WarningText", "#92400E");
+                        syncNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                         syncNotice.Text = iosWarning;
                     }
                 }
@@ -308,7 +319,7 @@ internal sealed partial class LiveWorkspace
                 isIos => ExportMobileFileAsync(isIos ? GistLink.Ios : GistLink.Android),
                 iosWarning: iosWarning).ShowDialog();
         }
-        catch { syncNotice.Foreground = BrushOf("DangerText", "#B91C1C"); syncNotice.Text = "无法生成二维码，请刷新当前配置后重试。"; }
+        catch { syncNotice.Foreground = BrushOf("DangerText", "#B42318"); syncNotice.Text = "无法生成二维码，请刷新当前配置后重试。"; }
         finally
         {
             if (!opEnded)
@@ -332,11 +343,11 @@ internal sealed partial class LiveWorkspace
             if (dlg.ShowDialog(owner) == true)
             {
                 await File.WriteAllTextAsync(dlg.FileName, text);
-                syncNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                syncNotice.Foreground = BrushOf("AccentText", "#18181B");
                 syncNotice.Text = file == GistLink.Android ? "已导出 Android YAML（用 Clash Meta 导入）。" : "已导出 iPhone CONF（用 Shadowrocket 导入）。";
             }
         }
-        catch { syncNotice.Foreground = BrushOf("DangerText", "#B91C1C"); syncNotice.Text = file == GistLink.Ios ? "当前配置不支持导出到 iPhone（请检查地理数据与前置组兼容性）。" : "导出失败，请刷新后重试。"; }
+        catch { syncNotice.Foreground = BrushOf("DangerText", "#B42318"); syncNotice.Text = file == GistLink.Ios ? "当前配置不支持导出到 iPhone（请检查地理数据与前置组兼容性）。" : "导出失败，请刷新后重试。"; }
         finally
         {
             EndOp();
@@ -364,11 +375,11 @@ internal sealed partial class LiveWorkspace
             if (dlg.ShowDialog(owner) == true)
             {
                 await File.WriteAllTextAsync(dlg.FileName, json);
-                bundleNotice.Foreground = BrushOf("WarningText", "#92400E");
+                bundleNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                 bundleNotice.Text = $"已导出完整配置包（含 {groups.Length} 个临时直连分组；未加密且包含明文节点凭据，请勿公开分享）。";
             }
         }
-        catch { bundleNotice.Foreground = BrushOf("DangerText", "#B91C1C"); bundleNotice.Text = "导出配置包失败，请检查当前配置和直连分组格式。"; }
+        catch { bundleNotice.Foreground = BrushOf("DangerText", "#B42318"); bundleNotice.Text = "导出配置包失败，请检查当前配置和直连分组格式。"; }
         finally
         {
             EndOp();
@@ -381,7 +392,7 @@ internal sealed partial class LiveWorkspace
         if (fixture || busy || activeOps > 0 || syncClient == null) return;
         SetSyncButtons(false);
         BeginOp();
-        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Foreground = BrushOf("TextMuted", "#73726B");
         gistNotice.Text = "正在查找你账号下的 Secret Gist…";
         try
         {
@@ -390,7 +401,7 @@ internal sealed partial class LiveWorkspace
             foundGists.Visibility = found.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             gistNotice.Text = found.Length > 0 ? $"找到 {found.Length} 个 Gist，请选择后点「一键更新并绑定」。" : "未找到包含移动配置的 Gist，留空地址可直接新建。";
         }
-        catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "查找失败，请确认已登录 GitHub CLI 或已在下方填入有效的 GitHub Token。"; }
+        catch { gistNotice.Foreground = BrushOf("DangerText", "#B42318"); gistNotice.Text = "查找失败，请确认已登录 GitHub CLI 或已在下方填入有效的 GitHub Token。"; }
         finally
         {
             EndOp();
@@ -403,7 +414,7 @@ internal sealed partial class LiveWorkspace
         if (fixture || busy || activeOps > 0 || syncClient == null || syncSource == null) return;
         SetSyncButtons(false);
         BeginOp();
-        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Foreground = BrushOf("TextMuted", "#73726B");
         gistNotice.Text = "正在准备上传清单…";
         try
         {
@@ -451,7 +462,7 @@ internal sealed partial class LiveWorkspace
 
             if (!ConfirmDialog(warnMsg))
             {
-                gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+                gistNotice.Foreground = BrushOf("TextMuted", "#73726B");
                 gistNotice.Text = "已取消同步。";
                 return;
             }
@@ -486,19 +497,19 @@ internal sealed partial class LiveWorkspace
                 (auto ? "，且已开启规则更新后自动同步" + globalNote : "") + "。";
             if (iosWarning != null)
             {
-                gistNotice.Foreground = BrushOf("WarningText", "#92400E");
+                gistNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                 gistNotice.Text = summary + "\n" + iosWarning;
-                syncNotice.Foreground = BrushOf("WarningText", "#92400E");
+                syncNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                 syncNotice.Text = iosWarning;
             }
             else
             {
-                gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+                gistNotice.Foreground = BrushOf("AccentText", "#18181B");
                 gistNotice.Text = summary;
             }
         }
-        catch (InvalidDataException ex) { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = string.IsNullOrWhiteSpace(ex.Message) ? "同步失败：请检查 Gist 链接格式及 GitHub 认证。" : "同步失败：" + ex.Message; }
-        catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "同步失败，请确认网络可用且 GitHub CLI / Token 具有 gist 权限。"; }
+        catch (InvalidDataException ex) { gistNotice.Foreground = BrushOf("DangerText", "#B42318"); gistNotice.Text = string.IsNullOrWhiteSpace(ex.Message) ? "同步失败：请检查 Gist 链接格式及 GitHub 认证。" : "同步失败：" + ex.Message; }
+        catch { gistNotice.Foreground = BrushOf("DangerText", "#B42318"); gistNotice.Text = "同步失败，请确认网络可用且 GitHub CLI / Token 具有 gist 权限。"; }
         finally
         {
             EndOp();
@@ -530,13 +541,13 @@ internal sealed partial class LiveWorkspace
                 }
                 catch
                 {
-                    gistNotice.Foreground = BrushOf("WarningText", "#92400E");
+                    gistNotice.Foreground = BrushOf("WarningText", "#8A5A00");
                     gistNotice.Text = "已开启当前 Gist 自动同步，但无法自动开启全局自动同步，请在「网络与规则」中确认是否有未完成操作。";
                     return;
                 }
             }
 
-            gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+            gistNotice.Foreground = BrushOf("AccentText", "#18181B");
             gistNotice.Text = nextAuto
                 ? "已开启：规则更新后自动同步手机订阅。" + extra
                 : "已关闭：规则更新后不再自动同步手机订阅。";
@@ -544,7 +555,7 @@ internal sealed partial class LiveWorkspace
         catch
         {
             syncAutoRules.IsChecked = !nextAuto;
-            gistNotice.Foreground = BrushOf("DangerText", "#B91C1C");
+            gistNotice.Foreground = BrushOf("DangerText", "#B42318");
             gistNotice.Text = "无法更新自动同步开关，请刷新当前状态后重试。";
         }
         finally
@@ -563,10 +574,10 @@ internal sealed partial class LiveWorkspace
         {
             new TokenVault(data.Root).Remember(tok);
             _ = RefreshAuthHintAsync();
-            gistNotice.Foreground = BrushOf("AccentText", "#0F5E56");
+            gistNotice.Foreground = BrushOf("AccentText", "#18181B");
             gistNotice.Text = "已加密保存 GitHub Token 到本机。";
         }
-        catch { gistNotice.Foreground = BrushOf("DangerText", "#B91C1C"); gistNotice.Text = "Token 格式无效，请粘贴完整的 GitHub Personal Access Token。"; }
+        catch { gistNotice.Foreground = BrushOf("DangerText", "#B42318"); gistNotice.Text = "Token 格式无效，请粘贴完整的 GitHub Personal Access Token。"; }
     }
 
     void ClearGithubToken()
@@ -575,7 +586,7 @@ internal sealed partial class LiveWorkspace
         tokenBox.Clear();
         new TokenVault(data.Root).Forget();
         _ = RefreshAuthHintAsync();
-        gistNotice.Foreground = BrushOf("TextMuted", "#64748B");
+        gistNotice.Foreground = BrushOf("TextMuted", "#73726B");
         gistNotice.Text = "已清除本机保存的 GitHub Token。";
     }
 }

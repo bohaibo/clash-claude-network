@@ -32,14 +32,15 @@ public partial class MainWindow : Window
         bypass=new BypassService(LiveGroups ? data.Root : new LocalStore(Path.Combine(data.Root,smoke?"editor-"+Guid.NewGuid().ToString("N"):"editor")).Root);
         diagnostics=new NetworkManager.Core.Diagnostics.Lab(smoke ? new LocalStore(Path.Combine(data.Root,"diagnostics-check-"+Guid.NewGuid().ToString("N"))) : data);
         InitializeComponent();
+        AppBrand.ApplyWindowChrome(this);
         MinHeight = 520;
         if (HostProtocol.Live && !smoke)
         {
             Title="网络配置中心";
-            Width=1080;
-            Height=740;
-            MinWidth=880;
-            MinHeight=520;
+            Width=1120;
+            Height=760;
+            MinWidth=900;
+            MinHeight=560;
             PreviewShell.Visibility=Visibility.Collapsed;
             liveWorkspace=new LiveWorkspace(this, data);
             LiveHost.Content=liveWorkspace;
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
         bool home = section.Groups.Length == 0;
         Home.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
         Page.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
+        if (!smoke) UiMotion.Reveal(home ? (UIElement)Home : Page, offsetY: 6, durationMs: 150);
         Description.Text = section.Info;
         ConfigLab.Visibility = section.Groups == "CD" ? Visibility.Visible : Visibility.Collapsed;
         IntegrationLab.Visibility = section.Groups == "EFGHO" ? Visibility.Visible : Visibility.Collapsed;

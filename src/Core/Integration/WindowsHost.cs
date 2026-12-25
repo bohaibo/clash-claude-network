@@ -115,6 +115,11 @@ public static class WindowsHost
             return gs.Exists && gs.Length > 0 && gi.Exists && gi.Length > 0;
         });
         facts[Topic.Service] = TryFact(() => CoreService.Running);
+        facts[Topic.Region] = TryFact(() =>
+        {
+            string expectedZone = Regions.Resolve(plan.Str("region")).Str("timezone_id");
+            return string.Equals(TimeZoneInfo.Local.Id, expectedZone, StringComparison.OrdinalIgnoreCase);
+        });
         facts[Topic.WebRtc] = TryFact(() => Health.All(BrowserRecords().Select(r => (bool?)r.Policy).ToArray()));
         facts[Topic.Updates] = TryFact(() => RuleJob.Last(root) is { } u
             ? (u.Ticket == null && !u.SyncFailed && u.State is "已发布" or "无变化" or "仅流量")
