@@ -26,7 +26,6 @@ internal static class ConfigurationChecks
             mutate(req);
             Reject(() => Compiler.Generate(req), label);
         }
-        var cases = new List<object>();
         for (int i = 0; i < Samples.Labels.Length; i++)
         {
             var input = Samples.Input(i);
@@ -41,10 +40,8 @@ internal static class ConfigurationChecks
                 Check(rules[^3]!.ToString() == "GEOIP,CN,DIRECT,no-resolve" && rules[^2]!.ToString() == "NETWORK,udp,REJECT" &&
                     rules[^1]!.ToString().StartsWith("MATCH,") && !rules[^1]!.ToString().EndsWith("DIRECT"), "S09 static UDP tail");
             }
-            cases.Add(new { input, result.Document, result.Profile.Source, result.Profile.Node, result.Wrapper });
             Console.WriteLine($"PASS mode {i}");
         }
-        File.WriteAllBytes(".local/config-comparison.json", JsonSerializer.SerializeToUtf8Bytes(cases));
         var r = Samples.Input(0);
         var singleIp = Samples.Input(6) with { Bypass = null };
         singleIp.Choice.Imported!["node_dns"] = new JsonObject();

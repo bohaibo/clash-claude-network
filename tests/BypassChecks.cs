@@ -15,7 +15,6 @@ static partial class MaintenanceChecks
         var saved = await service.Save(initial.Revision, [group]);
         var view = new BypassService(dir).Load();
         var item = view.Groups.Single();
-        File.WriteAllBytes(".local/direct-parity.json", JsonSerializer.SerializeToUtf8Bytes(item));
         Check(!saved.Published && item.Enabled && item.Id == "demo" && item.Ips.Single() == "192.168.2.0/24" &&
             item.Domains.Single() == "+.docs.invalid" && item.Processes.Single() == "Tool.exe", "J04 persisted canonical group");
         await Refuse(() => service.Save(initial.Revision, []), "J04 lost update");

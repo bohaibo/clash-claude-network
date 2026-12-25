@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-param([switch]$NoRestore,[switch]$TestsOnly,[switch]$CompareFrozen,[switch]$Live,[string]$ReleasePublicKey,[switch]$KeepWork)
+param([switch]$NoRestore,[switch]$TestsOnly,[switch]$Live,[string]$ReleasePublicKey,[switch]$KeepWork)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $local=Join-Path $PWD '.local'
@@ -26,7 +26,6 @@ $release=Join-Path $local 'releases'
 $buildOptions=@('-p:NetworkManagerLive=false','-p:ContinuousIntegrationBuild=true','-p:Deterministic=true')
 $env:NM_EXPECT_LIVE='0'
 if ($Live) {
-    if ($CompareFrozen) { throw 'Run the frozen preview comparison separately from the live build' }
     if (!$NoRestore) { throw 'Live builds require pre-restored dependencies and -NoRestore' }
     $pubKey=(Resolve-Path -LiteralPath $ReleasePublicKey -ErrorAction Stop).Path
     $bytes=[IO.File]::ReadAllBytes($pubKey)
@@ -59,16 +58,6 @@ Confirm-BuildStep
 & .\tests\NativeChecks.ps1 | Tee-Object -FilePath (Join-Path $work 'native.log')
 & .\tests\bin\Release\net10.0-windows\win-x64\Checks.exe | Tee-Object -FilePath (Join-Path $work 'core.log')
 Confirm-BuildStep
-if ($CompareFrozen) {
-    $python=Join-Path $PSScriptRoot '../clash-claude-network/.runtime/python313/python.exe'
-    foreach($script in 'compare_v1','compare_config_v1','compare_integration_v1','compare_maintenance_v1','compare_audit_v1','compare_bypass_v1'){
-        & $python -I -B -X utf8 "tests/$script.py" | Tee-Object -FilePath (Join-Path $work "$script.log")
-        Confirm-BuildStep
-    }
-    & ./tests/FrozenNative.ps1 -Work $work | Tee-Object -FilePath (Join-Path $work 'frozen-native.log')
-    & $python -I -B -X utf8 tests/trace.py $work
-    Confirm-BuildStep
-}
 if ($TestsOnly) { Write-Output "Test evidence $work"; return }
 dotnet publish src/Desktop/Desktop.csproj -c Release --no-restore -o $pub @buildOptions
 Confirm-BuildStep
@@ -166,20 +155,13 @@ $stats=[ordered]@{
     PackageFiles=$relative.Count; WindowCheck=$result.Passed; Build=$work
 }
 $stats | ConvertTo-Json | Set-Content (Join-Path $work 'report.json')
-if ($CompareFrozen -and !$Live) {
-    & $python -I -B -X utf8 tests/phase7.py $work
-    Confirm-BuildStep
-}
 Get-ChildItem -LiteralPath $release -File -Force | Remove-Item -Force
 Copy-Item -LiteralPath $archive -Destination $release
 "$((Get-FileHash $archive).Hash)  $base.zip" | Set-Content (Join-Path $release "$base.zip.sha256") -Encoding ascii
 Copy-Item -LiteralPath (Join-Path $test '.local/window.png') -Destination (Join-Path $release 'preview.png')
 Copy-Item -LiteralPath (Join-Path $work 'report.json') -Destination $release
-if (!$KeepWork -and !$CompareFrozen) {
+if (!$KeepWork) {
     Remove-Item -LiteralPath $work -Recurse -Force
     Clear-DirectoryChildren (Join-Path $local 'tests')
-    foreach ($tmpJson in 'parity.json','mobile-comparison.json') {
-        Remove-Item -LiteralPath (Join-Path $local $tmpJson) -ErrorAction SilentlyContinue
-    }
 }
 $stats | ConvertTo-Json

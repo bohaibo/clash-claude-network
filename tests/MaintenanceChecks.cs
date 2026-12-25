@@ -18,7 +18,6 @@ static partial class MaintenanceChecks
     }
     static Task RunMobile()
     {
-        var cases = new List<object>();
         for (int i = 0; i < 12; i++)
         {
             var input = Samples.Input(i);
@@ -27,7 +26,7 @@ static partial class MaintenanceChecks
             var mobile = Mobile.Profile(input);
             var geo = new GeoData([(2, "example.invalid"), (1, "skip")], ["12.0.0.0/24"]);
             var ios = i % 6 is 2 or 4 ? null : Iphone.Build(mobile, geo, "123456789abc").Text;
-            cases.Add(new { desktop = desktop.Document, node = desktop.Profile.Node, mobile, ios });
+            Check((i % 6 is 2 or 4) ? ios == null : !string.IsNullOrWhiteSpace(ios), "M02 iOS profile " + i);
             var selection = Mobile.Import(Encoding.UTF8.GetBytes(text));
             var c = Compiler.Generate(input with { Choice = selection, Sources = [] });
             string layout = new[] { "single", "chain", "chain_auto", "static_chain", "static_chain_auto", "static_direct" }[i % 6];
@@ -51,7 +50,6 @@ static partial class MaintenanceChecks
             Check(c.Profile.Node == Topology.Resolve(input).Node && !text.Contains("test.invalid") &&
                 !text.Contains("PROCESS-NAME,") && !text.Contains("spare.invalid") == (i % 6 is not (2 or 4)), "M02/N02 " + i);
         }
-        File.WriteAllBytes(".local/mobile-comparison.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(cases));
         return Task.CompletedTask;
     }
     public static async Task Run()

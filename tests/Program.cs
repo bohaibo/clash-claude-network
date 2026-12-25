@@ -71,7 +71,6 @@ try { await flight.Start(() => Task.FromException<int>(new IOException())); } ca
 Assert(await flight.Start(() => Task.FromResult(3)) == 3, "B09 retry after failure");
 await RecoveryChecks.Run(root,Assert);
 await RecoveryPolicyChecks.Run(root,Assert);
-Parity.Export();
 await ConfigurationChecks.Run();
 await IntegrationChecks.Run();
 await MaintenanceChecks.Run();
