@@ -16,7 +16,9 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Build and run offline preview verification
         shell: pwsh
-        run: pwsh -NoProfile -File build.ps1 -KeepWork
+        run: |
+          & ./tests/RunStandardUser.ps1 -ScriptPath ./build.ps1 -ScriptArgs @('-KeepWork')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and run offline live verification
         shell: pwsh
         run: |
@@ -29,7 +31,7 @@ jobs:
             $ec.Dispose()
           }
           try {
-            pwsh -NoProfile -File build.ps1 -NoRestore -Live -ReleasePublicKey $keyPath -KeepWork
+            & ./tests/RunStandardUser.ps1 -ScriptPath ./build.ps1 -ScriptArgs @('-NoRestore', '-Live', '-ReleasePublicKey', $keyPath, '-KeepWork')
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
@@ -47,5 +49,6 @@ jobs:
             .local/builds/**/native.log
             .local/builds/**/core.log
             .local/builds/**/report.json
+            .local/builds/**/window-failure.json
           if-no-files-found: ignore
           retention-days: 7
