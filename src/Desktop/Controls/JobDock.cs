@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Windows.Threading;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -21,9 +23,18 @@ internal sealed class JobDock : StackPanel
     readonly TextBlock output = new() { FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"), FontSize = 12 };
     readonly Expander more = new() { Header = "任务日志" };
     static readonly TimeSpan Retry = TimeSpan.FromSeconds(3);
+    readonly Stopwatch elapsed = new();
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    string caption = "";
     bool tracking;
+    void ShowStatus(string value)
+    {
+        caption = value;
+        status.Text = $"{caption} · 已用时 {(long)elapsed.Elapsed.TotalSeconds} 秒";
+    }
     public JobDock()
     {
+        timer.Tick += (_, _) => ShowStatus(caption);
         Visibility = Visibility.Collapsed;
         Margin = new Thickness(24, 0, 24, 16);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -36,9 +47,11 @@ internal sealed class JobDock : StackPanel
     {
         Visibility = Visibility.Visible;
         more.IsExpanded = false;
-        status.Text = admin ? "等待管理员授权" : "正在启动任务";
+        elapsed.Restart();
+        ShowStatus(admin ? "等待管理员授权" : "正在启动任务");
         status.Foreground = Brushes.DarkGoldenrod;
-        output.Text = lines.Text = detail.Text = "";
+        output.Text = detail.Text = "";
+        lines.Text = caption;
         bar.Value = 0;
         bar.IsIndeterminate = true;
     }
@@ -52,56 +65,94 @@ internal sealed class JobDock : StackPanel
         viewer.ScrollToHorizontalOffset(left);
         if (follow) viewer.ScrollToBottom(); else viewer.ScrollToVerticalOffset(top);
     }
-    void Render(Job job, Progress[] steps, string console, DateTimeOffset now)
+    static string Label(ApplyStage stage) => stage switch
+    {
+        ApplyStage.Preflight => "检查客户端与系统环境",
+        ApplyStage.Compile => "生成并校验配置",
+        ApplyStage.Baseline => "核对恢复基线与快照",
+        ApplyStage.Guard => "准备客户端与恢复看护",
+        ApplyStage.Client => "加载并写入客户端配置",
+        ApplyStage.System => "应用系统设置",
+        ApplyStage.Firewall => "配置防火墙与重启客户端",
+        ApplyStage.Verify => "复核本机配置",
+        ApplyStage.Publish => "提交配置记录",
+        ApplyStage.Acceptance => "执行网络验收",
+        _ => throw new InvalidDataException()
+    };
+    void Render(Job job, Progress[] steps, string console, DateTimeOffset now, ApplyStage[] stages)
     {
         var state = job.Resolve(now, _ => true);
         status.Foreground = state == JobState.Success ? Brushes.DarkGreen : Brushes.DarkGoldenrod;
-        status.Text = state switch
+        ShowStatus(state switch
         {
             JobState.Running => "执行中", JobState.Success => "任务完成", JobState.Failed => "任务失败",
             JobState.Cancelled => "已取消", _ => "结果待核实"
-        };
-        status.Text += state == JobState.Unverified ? " · 耗时未知" :
-            $" · 已用时 {(int)((job.Finished ?? now) - job.Started).TotalSeconds} 秒" + (job.EndEvent ? "（按终止记录计算）" : "");
+        });
+        var rows = stages.Select(Label).ToList();
+        int count = Enum.GetValues<ApplyStage>().Length;
         if (steps.LastOrDefault() is { } step)
         {
             detail.Text = $"验收阶段 {step.Number} / {step.Total} · {Lab.Label(step.Stage)}";
             bar.IsIndeterminate = false;
-            bar.Value = Math.Round(100.0 * step.Completed / step.Total);
+            double fraction = (double)step.Completed / step.Total;
+            bar.Value = stages.Length == 0 ? Math.Round(100 * fraction) : 100 * (count - 1 + fraction) / count;
+            rows.AddRange(steps.Select(s => Lab.Label(s.Stage) + " · " +
+                (s.Status == "running" ? "执行中" : s.Status == "passed" ? "通过" : "未通过")));
         }
-        Replace(events, lines, string.Join("\n", steps.Select(s => Lab.Label(s.Stage) + " · " +
-            (s.Status == "running" ? "执行中" : s.Status == "passed" ? "通过" : "未通过"))));
-        Replace(log, output, console);
+        else if (stages.Length > 0)
+        {
+            int index = (int)stages[^1];
+            detail.Text = $"配置阶段 {index + 1} / {count} · {Label(stages[^1])}";
+            bar.IsIndeterminate = false;
+            bar.Value = 100.0 * index / count;
+        }
+        if (rows.Count == 0) rows.Add(caption);
+        Replace(events, lines, string.Join("\n", rows));
+        if (job.EndEvent && state != JobState.Unverified)
+            rows.Add($"任务记录耗时 {(long)((job.Finished ?? now) - job.Started).TotalSeconds} 秒（按终止记录计算）");
+        if (console.Length > 0) rows.Add(console);
+        Replace(log, output, string.Join("\n", rows));
     }
     void Interrupted()
     {
         status.Foreground = Brushes.DarkGoldenrod;
-        status.Text = "记录连接中断，结果待核实";
+        ShowStatus("记录连接中断，结果待核实");
     }
-    static (Job, Progress[], string)? Read(string root, Identity worker)
+    static (Job Job, Progress[] Steps, string Console, ApplyStage[] Stages)? Read(string root, Identity worker)
     {
         var records = new Records(root);
         var history = new JobHistory(root);
-        (Job, Progress[], string)? fallback = null;
+        Job? latest = null, audit = null;
+        Progress[] steps = [];
+        ApplyStage[] stages = [];
         foreach (var id in records.Recent(FolderKind.Jobs).Take(32))
         {
             Job job;
             try { job = history.Load(id); } catch (Exception e) when (e is IOException or InvalidDataException or JsonException) { continue; }
             if (job.Worker != worker) continue;
-            var steps = records.Events(id).Where(r => r["type"]?.ToString() == "audit-step")
+            latest ??= job;
+            var events = records.Events(id);
+            if (job.Action == Operation.Apply)
+            {
+                stages = events.Where(r => r["type"]?.ToString() == "apply-step")
+                    .Select(r => Enum.TryParse<ApplyStage>(r["stage"]?.ToString(), out var stage) && Enum.IsDefined(stage)
+                        ? (ApplyStage?)stage : null).OfType<ApplyStage>().ToArray();
+            }
+            if (audit != null) continue;
+            steps = events.Where(r => r["type"]?.ToString() == "audit-step")
                 .Select(r => r.Deserialize<Progress>()!).Where(p => p.Id == id && Enum.IsDefined(p.Stage) &&
                     p.Total is 1 or 7 && p.Number > 0 && p.Number <= p.Total && p.Completed >= 0 && p.Completed <= p.Total).ToArray();
-            var row = (job, steps, records.Read(FolderKind.Jobs, id));
-            if (steps.Length > 0) return row;
-            fallback ??= row;
+            if (steps.Length > 0) audit = job;
         }
-        return fallback;
+        var selected = audit ?? latest;
+        return selected == null ? null : (selected, steps, records.Read(FolderKind.Jobs, selected.Id), stages);
     }
-    public async Task<int> Track(string journalRoot, bool admin, Func<Action<Identity>, Task<int>> submit)
+    public async Task<int> Track(string journalRoot, bool admin, Func<Action<Identity>, Task<int>> submit, bool applying = false)
     {
         if (tracking) throw new InvalidOperationException();
         tracking = true;
         Begin(admin);
+        timer.Start();
         var ready = new TaskCompletionSource<Identity>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
@@ -110,14 +161,15 @@ internal sealed class JobDock : StackPanel
             if (ready.Task.IsCompletedSuccessfully)
             {
                 var worker = await ready.Task;
-                status.Text = "执行中";
+                ShowStatus("执行中");
+                lines.Text = output.Text = applying ? "准备配置 · 检查订阅与规则来源" : "正在准备任务";
                 while (true)
                 {
                     bool done = work.IsCompleted;
                     try
                     {
                         var snapshot = await Task.Run(() => Read(journalRoot, worker));
-                        if (snapshot is { } row) Render(row.Item1, row.Item2, row.Item3, DateTimeOffset.UtcNow);
+                        if (snapshot is { } row) Render(row.Job, row.Steps, row.Console, DateTimeOffset.UtcNow, row.Stages);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
@@ -129,12 +181,20 @@ internal sealed class JobDock : StackPanel
             }
             int code = await work;
             status.Foreground = code == 0 ? Brushes.DarkGreen : Brushes.DarkGoldenrod;
-            string elapsed = status.Text.Contains("按终止记录计算") ? status.Text[status.Text.IndexOf(" · ", StringComparison.Ordinal)..] : "";
-            status.Text = LiveActions.Result(code) + elapsed;
+            if (code == 0) bar.Value = 100;
+            ShowStatus(LiveActions.Result(code));
+            Replace(log, output, (output.Text.Length == 0 ? "" : output.Text + "\n") + status.Text);
+            if (bar.IsIndeterminate) lines.Text = caption;
             return code;
         }
-        catch { status.Text = "结果待核实 · 耗时未知"; status.Foreground = Brushes.DarkGoldenrod; throw; }
-        finally { bar.IsIndeterminate = false; tracking = false; }
+        catch
+        {
+            ShowStatus("结果待核实");
+            if (bar.IsIndeterminate) lines.Text = caption;
+            status.Foreground = Brushes.DarkGoldenrod;
+            throw;
+        }
+        finally { timer.Stop(); elapsed.Stop(); bar.IsIndeterminate = false; tracking = false; }
     }
 
     internal static async Task Verify(Window owner, LocalStore store, Action<int, bool> check)
@@ -155,7 +215,7 @@ internal sealed class JobDock : StackPanel
             dock.more.IsExpanded = true;
             dock.Interrupted();
             check(359, dock.status.Text.Contains("连接中断"));
-            dock.Render(job, steps, text, now);
+            dock.Render(job, steps, text, now, []);
             check(361, !dock.status.Text.Contains("连接中断"));
             check(885, !dock.status.Text.Contains("授权"));
             check(886, dock.detail.Text.Contains("验收阶段 2 / 7"));
@@ -165,7 +225,7 @@ internal sealed class JobDock : StackPanel
             window.UpdateLayout();
             log.ScrollToVerticalOffset(180); log.ScrollToHorizontalOffset(24); dock.events.ScrollToVerticalOffset(90);
             window.UpdateLayout();
-            dock.Render(job, [..steps, step], text + "\n增加", now);
+            dock.Render(job, [..steps, step], text + "\n增加", now, []);
             window.UpdateLayout();
             check(373, ReferenceEquals(log, dock.more.Content) && dock.more.IsExpanded);
             check(876, dock.more.IsExpanded);
@@ -174,13 +234,13 @@ internal sealed class JobDock : StackPanel
             check(879, Math.Abs(dock.events.VerticalOffset - 90) < 1);
             log.ScrollToBottom(); window.UpdateLayout();
             var end = job with { Finished = now, EndEvent = true, Exit = 0 };
-            dock.Render(end, steps, text + "\n增加\n完成", now.AddDays(1)); window.UpdateLayout();
+            dock.Render(end, steps, text + "\n增加\n完成", now.AddDays(1), []); window.UpdateLayout();
             check(880, log.ScrollableHeight > 0 && log.ScrollableHeight - log.VerticalOffset < 1);
-            check(889, dock.status.Text.Contains("60 秒") && dock.status.Text.Contains("按终止记录计算"));
+            check(889, dock.output.Text.Contains("60 秒") && dock.output.Text.Contains("按终止记录计算"));
             dock.Begin(false);
-            check(881, !dock.more.IsExpanded && dock.output.Text == "");
-            dock.Render(end with { Exit = null }, [], "", now);
-            check(882, dock.status.Text.Contains("结果待核实") && dock.status.Text.Contains("耗时未知"));
+            check(881, !dock.more.IsExpanded && dock.output.Text == "" && dock.status.Text.Contains("已用时 0 秒"));
+            dock.Render(end with { Exit = null }, [], "", now, []);
+            check(882, dock.status.Text.Contains("结果待核实") && dock.status.Text.Contains("已用时"));
             check(883, dock.status.Foreground == Brushes.DarkGoldenrod);
             check(360, Retry.TotalSeconds == 3);
             var isolated = new LocalStore(Path.Combine(store.Root, "dock-" + Guid.NewGuid().ToString("N")));
@@ -191,6 +251,18 @@ internal sealed class JobDock : StackPanel
             var found = Read(isolated.Root, job.Worker);
             check(362, found?.Item1.Id == id && found.Value.Item2.Single() == step &&
                 Read(isolated.Root, job.Worker with { Birth = job.Worker.Birth + 1 }) == null);
+            var applyId = records.Recent(FolderKind.Jobs).Single(other => other != id);
+            var path = Path.Combine(records.Folder(FolderKind.Jobs), applyId.ToString("N"), "events.jsonl");
+            foreach (var stage in Enum.GetValues<ApplyStage>())
+                File.AppendAllText(path, JsonSerializer.Serialize(new { type = "apply-step", stage = stage.ToString() }) + "\n");
+            var combined = Read(isolated.Root, job.Worker)!.Value;
+            dock.Render(new JobHistory(isolated.Root).Load(applyId), [], "", now, combined.Stages[..6]);
+            if (dock.bar.Value != 50 || !dock.detail.Text.Contains("配置阶段 6 / 10") ||
+                !dock.lines.Text.Contains("应用系统设置") || !dock.output.Text.Contains("检查客户端"))
+                throw new InvalidDataException("Missing deployment progress");
+            dock.Render(combined.Job, combined.Steps, "", now, combined.Stages);
+            if (dock.bar.Value <= 90 || !dock.lines.Text.Contains("应用系统设置") || !dock.detail.Text.Contains("验收阶段"))
+                throw new InvalidDataException("Missing progress during acceptance");
             var held = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             var run = dock.Track(store.Root, false, callback => { callback(Identity.Current()); return held.Task; });
             bool refused = false;
@@ -222,7 +294,9 @@ internal sealed class JobDock : StackPanel
             for (int n = 0; n < 50 && !dock.tracking; n++) await Task.Delay(1);
             bool concurrentBlocked = false;
             try { await dock.Track(lifeStore.Root, false, _ => Task.FromResult(0)); } catch (InvalidOperationException) { concurrentBlocked = true; }
-            check(486, concurrentBlocked && dock.tracking);
+            for (int n = 0; n < 30 && dock.status.Text.Contains("已用时 0 秒"); n++) await Task.Delay(100);
+            check(486, concurrentBlocked && dock.tracking && dock.timer.IsEnabled &&
+                dock.status.Text.Contains("已用时") && !dock.status.Text.Contains("已用时 0 秒"));
             var lifeEnded = DateTimeOffset.UtcNow;
             var lifeDir = Path.Combine(new Records(lifeStore.Root).Folder(FolderKind.Jobs), lifeId.ToString("N"));
             var lifeLoaded = lifeHistory.Load(lifeId);
@@ -231,9 +305,10 @@ internal sealed class JobDock : StackPanel
             gate.SetResult(0);
             int exitCode = await lifeTask;
             check(487, exitCode == 0 && !dock.tracking && !dock.bar.IsIndeterminate &&
-                dock.status.Text.Contains("操作完成") && dock.status.Text.Contains("按终止记录计算"));
+                dock.status.Text.Contains("操作完成") && dock.status.Text.Contains("已用时") && !dock.timer.IsEnabled && dock.bar.Value == 100);
             int cancelCode = await dock.Track(cleanStart.Root, false, _ => Task.FromResult(3));
-            check(328, cancelCode == 3 && !dock.tracking && dock.status.Text.StartsWith("已取消。"));
+            check(328, cancelCode == 3 && !dock.tracking && dock.status.Text.StartsWith("已取消。") &&
+                dock.status.Text.Contains("已用时") && !dock.timer.IsEnabled && dock.bar.Value == 0);
         }
         finally { window.Close(); }
     }

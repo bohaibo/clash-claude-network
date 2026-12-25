@@ -182,7 +182,7 @@ public interface IRuleTarget : ISlots
     void Validate(string id, Candidate candidate);
     Dictionary<string, byte[]?> Translate(Dictionary<string, byte[]?> writes) => writes;
 }
-public record UpdateResult(string State, Review[] Reviews, string? Ticket = null, bool SyncFailed = false, bool ChainSynced = false);
+public record UpdateResult(string State, Review[] Reviews, string? Ticket = null, bool SyncFailed = false, bool ChainSynced = false, DateTimeOffset? At = null);
 
 public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, CancellationToken, Task<byte[]>> read,
     Func<CancellationToken, Task>? sync = null)
@@ -194,9 +194,27 @@ public sealed class RuleJob(string root, IRuleTarget target, Func<Uri, Cancellat
         if(!Files.Exists(path))return null;
         var row=Files.Read(path);
         var state=row["changed"]!.GetValue<bool>()?"已发布":row["traffic"]!.GetValue<bool>()?"仅流量":"无变化";
-        return new(state,row["reviews"]!.Deserialize<Review[]>()!,SyncFailed:row["failed"]?.GetValue<bool>()==true,ChainSynced:row["chain"]?.GetValue<bool>()==true);
+        bool hasTime=DateTimeOffset.TryParse(row["Utc"]?.GetValue<string>(),System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out var at);
+        return new(state,row["reviews"]!.Deserialize<Review[]>()!,SyncFailed:row["failed"]?.GetValue<bool>()==true,ChainSynced:row["chain"]?.GetValue<bool>()==true,At:hasTime?at:null);
     }
     record Approval(string Id, string Fingerprint, string Summary);
+    public static (string Id, Review[] Changes)? PendingReview(string root)
+    {
+        string ticket = Files.Child(root, "review.json");
+        string summary = Files.Child(root, "review-summary.json");
+        if (!Files.Exists(ticket) || !Files.Exists(summary)) return null;
+        try
+        {
+            var prior = Files.Read(ticket).Deserialize<Approval>()!;
+            var document = File.ReadAllBytes(summary);
+            Need(prior.Id.Length == 64 && prior.Id.All(char.IsAsciiHexDigitLower) && prior.Summary == Files.Hash(document));
+            return (prior.Id, Files.Json(document)["reviews"]!.Deserialize<Review[]>()!);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return null;
+        }
+    }
     public static (string Id,Review[] Changes) ReviewTicket(string root)
     {
         using var lease = new Journal(root).Enter();

@@ -123,10 +123,32 @@ static partial class MaintenanceChecks
         var worker = new MaintenanceWorker(dir, settings, host, new Downloads(mock: _ => new Handler(r =>
             new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(Preview.Source(r.RequestUri!, default).Result) })),
             new Sync(dir, new Remote(new Api()), () => new("one", input, null)));
+        var records = new NetworkManager.Core.Diagnostics.Records(dir);
+        int jobsBefore = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Jobs).Length;
         Check(await worker.Scheduled(default) == 0, "L04 scheduled worker");
+        var afterSuccess = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Jobs);
+        Check(afterSuccess.Length == jobsBefore + 1 &&
+              new NetworkManager.Core.Diagnostics.JobHistory(dir).Load(afterSuccess[0]).Action == NetworkManager.Core.Operation.UpdateRules &&
+              records.Read(NetworkManager.Core.Diagnostics.FolderKind.Jobs, afterSuccess[0]).Contains("定时规则更新"),
+              "scheduled worker logs JobHistory and console output");
         settings.Save(new("manual"));
         Check(await worker.Scheduled(default) == 2, "L04 manual no work");
+        Check(records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Jobs).Length == afterSuccess.Length,
+              "manual mode writes no scheduled job log");
         settings.Save(new());
+        {
+            var failingWorker = new MaintenanceWorker(dir, settings, host, new Downloads(mock: _ => new Handler(_ =>
+                throw new HttpRequestException("offline"))),
+                new Sync(dir, new Remote(new Api()), () => new("one", input, null)));
+            int errorsBefore = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors).Length;
+            Check(await failingWorker.Scheduled(default) == 1, "scheduled download failure returns 1");
+            var latestJob = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Jobs)[0];
+            var latestError = records.Recent(NetworkManager.Core.Diagnostics.FolderKind.Errors);
+            Check(new NetworkManager.Core.Diagnostics.JobHistory(dir).Load(latestJob).Exit == 1 &&
+                  latestError.Length == errorsBefore + 1 &&
+                  records.Read(NetworkManager.Core.Diagnostics.FolderKind.Errors, latestError[0]).Contains("规则下载失败"),
+                  "scheduled failure writes JobHistory and error log");
+        }
         await BypassChecks(root,host,dir);
         host.Registry = new([link with { Script = "different" }], [], new());
         Check((await job.Run(true)).State == "关联已变化", "K08 stale link");

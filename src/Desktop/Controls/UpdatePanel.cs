@@ -28,6 +28,7 @@ internal sealed class UpdatePanel : StackPanel
     static readonly int[] Presets = [1, 3, 7, 30, 180];
     string? root;
     bool selecting;
+    public (string Id, Review[] Changes)? PendingReview { get; private set; }
     public event Action<bool>? SyncEnabledChanged;
     public UpdatePanel()
     {
@@ -69,6 +70,7 @@ internal sealed class UpdatePanel : StackPanel
         scheduleHint.Visibility = scheduling ? Visibility.Visible : Visibility.Collapsed;
         sync.Visibility = scheduling ? Visibility.Collapsed : Visibility.Visible;
         summary.Text = "";
+        PendingReview = null;
         if (scheduling)
         {
             var saved = Schedule.Load(root);
@@ -80,7 +82,17 @@ internal sealed class UpdatePanel : StackPanel
         else
         {
             sync.IsChecked = Sync.IsEnabled(root);
-            if (RuleJob.Last(root) is { } last) summary.Text = "上次更新 · " + Describe(last);
+            PendingReview = RuleJob.PendingReview(root);
+            var last = RuleJob.Last(root);
+            if (PendingReview is { } pending)
+            {
+                summary.Text = "待审核更新 · " + Describe(new("待审核", pending.Changes, pending.Id));
+                if (last != null) summary.Text += "\n\n上次完成 · " + Describe(last);
+            }
+            else if (last != null)
+            {
+                summary.Text = "上次更新 · " + Describe(last);
+            }
         }
     }
     public Schedule Read() => Schedule.FromFields(time.Text, days.Text);
@@ -94,7 +106,7 @@ internal sealed class UpdatePanel : StackPanel
             "已恢复" => "已恢复",
             _ => "未完成"
         };
-        var rows = new List<string> { status };
+        var rows = new List<string> { result.At is { } at ? $"{status}（{at.LocalDateTime:yyyy-MM-dd HH:mm}）" : status };
         if (result.State == "仅流量") rows.Add("链式流量 · 已更新缓存用量");
         if (result.ChainSynced) rows.Add("链式配置 · 已同步");
         if (result.SyncFailed) rows.Add("Secret Gist 同步失败，请检查设备绑定。");
@@ -157,6 +169,20 @@ internal sealed class UpdatePanel : StackPanel
         foreach (var (state, expected) in new[] { ("关联已变化", "已跳过"), ("无变化", "已是最新"), ("已发布", "成功"), ("仅流量", "已是最新"), ("失败", "未完成"), ("已恢复", "已恢复") })
             check(1089, Describe(new(state, [])).StartsWith(expected));
         check(1089, Describe(new("已发布", [review with { Migration = true }])).StartsWith("已切换来源"));
+        var at = new DateTimeOffset(2026, 12, 22, 13, 45, 0, TimeSpan.Zero);
+        var timedText = Describe(new("已发布", [review], At: at));
+        check(1143, timedText.StartsWith("成功（") && timedText.Contains(at.LocalDateTime.ToString("yyyy-MM-dd HH:mm")));
+        var pendingDir = new LocalStore(Path.Combine(parent.Root, "updates-review-" + Guid.NewGuid().ToString("N")));
+        var summaryBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { reviews = new[] { review }, ids = new[] { "main" } });
+        File.WriteAllBytes(Path.Combine(pendingDir.Root, "review-summary.json"), summaryBytes);
+        File.WriteAllBytes(Path.Combine(pendingDir.Root, "review.json"), System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Id = id,
+            Fingerprint = new string('f', 64),
+            Summary = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(summaryBytes))
+        }));
+        p.Load(pendingDir.Root, false);
+        check(1144, p.PendingReview?.Id == id && p.summary.Text.Contains("待审核更新") && p.summary.Text.Contains("国内域名 110189"));
         var syncedText = Describe(new("已发布", [review], ChainSynced: true));
         var skippedText = Describe(new("关联已变化", []));
         check(1142, skippedText.StartsWith("已跳过") && !skippedText.Contains("已同步") &&

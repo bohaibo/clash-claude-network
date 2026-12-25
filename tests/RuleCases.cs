@@ -56,6 +56,17 @@ static partial class MaintenanceChecks
         }
         await Refuse(() => Bundle.Fetch((_, _) => throw new InvalidDataException("下载超时"), default),
             "bundle fetch wraps download failure cleanly");
+        {
+            bool dlTyped = false;
+            try { await Bundle.Fetch((_, _) => throw new HttpRequestException("offline"), default); }
+            catch (InvalidDataException ex) when (RuleDownload.IsError(ex)) { dlTyped = true; }
+            Check(dlTyped, "bundle fetch tags download failure as RuleDownload error");
+
+            bool parseNotDl = false;
+            try { await Bundle.Fetch((_, _) => Task.FromResult("<html>bad</html>"u8.ToArray()), default); }
+            catch (InvalidDataException ex) { parseNotDl = !RuleDownload.IsError(ex); }
+            Check(parseNotDl, "bundle fetch keeps malformed payload as untagged InvalidDataException");
+        }
         using (var callerStop = new CancellationTokenSource())
         {
             callerStop.Cancel();
@@ -113,6 +124,7 @@ static partial class MaintenanceChecks
                 var result = await job.Run(false);
                 Check(entered == 4 && File.Exists(path) && result.State == "已发布" && target.Reloads == 1, "V1-0636 concurrent fetch");
                 Check(result.SyncFailed == (problem == "sync") && RuleJob.Last(root)?.SyncFailed == result.SyncFailed, "N07 retained sync state");
+                Check(RuleJob.Last(root)?.At != null, "last-check Utc timestamp read back");
                 continue;
             }
             string id = problem switch { "download" => "0638", "truncated" => "1111", "changed" or "deleted" => "1116", "hop" => "1117", "validate" => "1132", "disk" => "1134", _ => "1133" };
@@ -122,6 +134,25 @@ static partial class MaintenanceChecks
             if (problem == "download") Check(File.ReadAllText(path) == "prior", "V1-0638 previous candidate");
             if (problem == "truncated") Check(!File.Exists(path), "V1-1111 no candidate");
             if (problem == "reload") Check(target.Reloads == 2, "V1-1133 restored runtime");
+        }
+        {
+            string reviewRoot = Directory.CreateDirectory(Path.Combine(parent, "pending-review-" + Guid.NewGuid().ToString("N"))).FullName;
+            Check(RuleJob.PendingReview(reviewRoot) == null, "PendingReview null when absent");
+            var sampleReview = new Review(new(10000, 500, 600), new(3000, 100, 120), 1024, 2048, false, false, true);
+            var summaryBytes = JsonSerializer.SerializeToUtf8Bytes(new { reviews = new[] { sampleReview }, ids = new[] { "main" } });
+            string id = new string('b', 64);
+            File.WriteAllBytes(Path.Combine(reviewRoot, "review-summary.json"), summaryBytes);
+            File.WriteAllBytes(Path.Combine(reviewRoot, "review.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Id = id,
+                Fingerprint = new string('c', 64),
+                Summary = NetworkManager.Core.Recovery.Files.Hash(summaryBytes)
+            }));
+            var pending = RuleJob.PendingReview(reviewRoot);
+            Check(pending?.Id == id && pending.Value.Changes.Length == 1 && pending.Value.Changes[0].NeedsApproval,
+                "PendingReview returns valid ticket without lock");
+            File.WriteAllText(Path.Combine(reviewRoot, "review-summary.json"), "{}");
+            Check(RuleJob.PendingReview(reviewRoot) == null, "PendingReview rejects tampered summary");
         }
     }
 }

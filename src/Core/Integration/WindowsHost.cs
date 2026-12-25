@@ -119,6 +119,7 @@ public static class WindowsHost
         facts[Topic.Updates] = TryFact(() => RuleJob.Last(root) is { } u
             ? (u.Ticket == null && !u.SyncFailed && u.State is "已发布" or "无变化" or "仅流量")
             : (bool?)null);
+        bool reviewPending = RuleJob.PendingReview(root) != null;
         try
         {
             var yamlPath = Files.Child(clientRoot, "clash-verge.yaml");
@@ -132,7 +133,7 @@ public static class WindowsHost
             }
         }
         catch { }
-        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], facts, last);
+        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], facts, last, UpdateWarning: reviewPending);
     }
     public static void RecordImport(string uid, GistLink link)
     {
@@ -335,6 +336,38 @@ public static class WindowsHost
             else settings.Save(msg.Schedule);
             return 0;
         }
+        if (msg.Mode == HostMode.Scheduled)
+        {
+            EnvironmentView schedView;
+            Downloads schedHttp;
+            WindowsRuleFiles schedClient;
+            Sync schedSync;
+            try
+            {
+                schedView = Client();
+                Need(schedView.Running && schedView.Admin == msg.NeedsAdmin());
+                string schedRegion = Files.Read(Files.Child(root, "plan.json")).Str("region");
+                int? schedLoopback = null;
+                var current = new ClientImage(new WindowsClient(schedView.Root, store, schedView.Core).Read());
+                if (current.Effective["mixed-port"] is System.Text.Json.Nodes.JsonValue portValue &&
+                    portValue.TryGetValue<int>(out var portNum) && portNum is > 0 and <= 65535)
+                    schedLoopback = portNum;
+                schedHttp = new Downloads(schedLoopback);
+                var schedTarget = new WindowsTarget(store, schedView, schedRegion, (_, _) => throw new InvalidOperationException(),
+                    _ => throw new InvalidOperationException());
+                schedClient = new WindowsRuleFiles(schedTarget, () => ProfileRegistry.Load(root, new()));
+                var schedFiles = new RuleFiles(root, schedClient);
+                DeviceSource SchedCurrent() => Device(schedView.Root, schedFiles);
+                schedSync = new Sync(root, new Remote(new AutoGistApi(Tool(@"GitHub CLI\gh.exe"), () => new TokenVault(root).RecallOrNull(), ReadMixedPort)), SchedCurrent);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                MaintenanceWorker.RecordScheduledFailure(root, "定时规则更新 · 前置检查失败（请确认 Clash 服务已运行且已完成一键配置）", 1);
+                return 1;
+            }
+            using var held = Lock(root);
+            return await new MaintenanceWorker(root, settings, schedClient, schedHttp, schedSync).Scheduled(default);
+        }
         var view = Client();
         Need(view.Running && view.Admin == msg.NeedsAdmin());
         if (msg.Mode == HostMode.Bypass)
@@ -348,10 +381,10 @@ public static class WindowsHost
             return report.Complete ? 0 : 14;
         }
         var plan = Files.Child(root, "plan.json");
-        bool usePlan = msg.Action?.Action is Operation.Reconfigure or Operation.Supplement or Operation.Verify or Operation.Audit or Operation.UpdateRules || msg.Mode == HostMode.Scheduled;
+        bool usePlan = msg.Action?.Action is Operation.Reconfigure or Operation.Supplement or Operation.Verify or Operation.Audit or Operation.UpdateRules;
         string region = usePlan ? Files.Read(plan).Str("region") : "SG";
         int? loopback = null;
-        if (msg.Mode == HostMode.Scheduled || msg.Action?.Action is Operation.Apply or Operation.UpdateRules)
+        if (msg.Action?.Action is Operation.Apply or Operation.UpdateRules)
         {
             var current = new ClientImage(new WindowsClient(view.Root, store, view.Core).Read());
             if (current.Effective["mixed-port"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<int>(out var port) && port is > 0 and <= 65535)
@@ -387,11 +420,6 @@ public static class WindowsHost
         }
         DeviceSource Current() => Device(view.Root, files);
         var sync = new Sync(root, new Remote(new AutoGistApi(Tool(@"GitHub CLI\gh.exe"), () => new TokenVault(root).RecallOrNull(), ReadMixedPort)), Current);
-        if (msg.Mode == HostMode.Scheduled)
-        {
-            using var held = Lock(root);
-            return await new MaintenanceWorker(root, settings, client, http, sync).Scheduled(default);
-        }
         var vault = new Lazy<SnapshotVault>(() => new(store, owner));
         var restore = Restore(store, view, settings);
         var rescue = new Rescue(target, restore, vault);
@@ -489,7 +517,15 @@ public static class WindowsHost
             });
             return 0;
         }
-        var result = await operations.Execute(msg.Action!, args, default);
+        OperationResult result;
+        try { result = await operations.Execute(msg.Action!, args, default); }
+        catch (InvalidDataException ex) when (msg.Action!.Action == Operation.UpdateRules && RuleDownload.IsError(ex)) { return 15; }
+        catch (InvalidDataException ex) when (msg.Action!.Action == Operation.UpdateRules &&
+            ex.Message is "私有域或 LAN 发生变化" or "新增过宽覆盖，禁止发布" or "来源记录不足，停止发布") { return 18; }
+        catch (InvalidDataException ex) when (msg.Action!.Action == Operation.UpdateRules &&
+            ex.Message is "订阅、脚本或缓存已变化，请重新检查" or "审核已失效") { return 19; }
+        catch (InvalidDataException ex) when (msg.Action!.Action == Operation.UpdateRules &&
+            ex.Message == "保护策略变化，需重新配置") { return 20; }
         if (result.Publication is { } publication)
         {
             if (publication.NeedsRecovery) return publication.Committed ? 12 : 11;
@@ -497,6 +533,7 @@ public static class WindowsHost
             if (publication.Committed && !publication.ClientRestored) return 13;
         }
         if (msg.Action!.Action == Operation.UpdateRules && result.Reference != null) return 9;
+        if (msg.Action!.Action == Operation.UpdateRules && result.Skipped) return 21;
         if (msg.Action!.Action == Operation.Audit && !result.Completed) return 16;
         if (msg.Action!.Action == Operation.Verify && !result.Completed) return 17;
         return !result.Completed ? 1 : result.Accepted == false ? 4 : result.Synced == false ? 6 : 0;

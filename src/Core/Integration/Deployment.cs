@@ -37,7 +37,7 @@ internal interface ITarget : ICandidateCheck, IRescue
 internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget host)
 {
     public async Task<Outcome> Run(Request request, string uid, bool reconfigure = false, CancellationToken stop = default,
-        Maintenance.Origin[]? origins = null)
+        Maintenance.Origin[]? origins = null, Action<Diagnostics.ApplyStage>? report = null)
     {
         That(vault.IsReconfiguration==reconfigure);
         var op = Guid.NewGuid();
@@ -48,6 +48,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromSeconds(SnapshotVault.ApplySeconds));
         var ct = deadline.Token;
+        report?.Invoke(Diagnostics.ApplyStage.Preflight);
         var view = host.Observe();
         view.RequireStable(view, false);
         var original = host.Read();
@@ -57,7 +58,9 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         var preflightStep = vault.Default() is { } existingId && vault.Verify(existingId).SystemRecorded
             ? NativeStep.ReapplyCheck : NativeStep.Preflight;
         await host.Native(preflightStep, store.Root, null, ct);
+        report?.Invoke(Diagnostics.ApplyStage.Compile);
         var candidate = await prepared.Consume(op, request, host, ct);
+        report?.Invoke(Diagnostics.ApplyStage.Baseline);
         var baseline = vault.Default() == null ? await host.Capture(ct) : null;
         if (baseline != null) That(original.All(p => baseline.Client.TryGetValue(p.Key, out var data) && data.SequenceEqual(p.Value)));
         string id = vault.First(() => baseline ?? throw new InvalidDataException());
@@ -82,6 +85,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         string status = "准备未完成";
         try
         {
+            report?.Invoke(Diagnostics.ApplyStage.Guard);
             if (view.Desktop != null)
             {
                 restart = true;
@@ -100,6 +104,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
             {
                 view.RequireStable(host.Observe(), true);
                 That(point.Fingerprint == verified.Fingerprint && new ClientImage(host.Read()).Revision == patch.Revision);
+                report?.Invoke(Diagnostics.ApplyStage.Client);
                 vault.Journal(verified, patch.Journal);
                 reload = true;
                 await host.Reload(candidate.Yaml, ct);
@@ -109,12 +114,14 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
                     host.Replace(key, original.GetValueOrDefault(key), value);
                     writes.Push(key);
                 }
+                report?.Invoke(Diagnostics.ApplyStage.System);
                 partial = true;
                 await host.Native(NativeStep.System, folder, verified, ct);
             });
             await vault.UnderGuard(id, token, true, async verified =>
             {
                 view.RequireStable(host.Observe(), true);
+                report?.Invoke(Diagnostics.ApplyStage.Firewall);
                 await host.Native(NativeStep.Firewall, folder, verified, ct);
                 if (view.Desktop != null)
                 {
@@ -123,6 +130,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
                     restarted = true;
                     restart = false;
                 }
+                report?.Invoke(Diagnostics.ApplyStage.Verify);
                 await host.Native(NativeStep.Recheck, folder, verified, ct);
                 await host.Confirm(candidate, ct);
                 await host.Native(NativeStep.Audit, folder, verified, ct);
@@ -132,6 +140,7 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
                 var final = new ClientImage(host.Read());
                 That(final.Current == uid && final.Previous(uid) == candidate.Wrapper);
             });
+            report?.Invoke(Diagnostics.ApplyStage.Publish);
             var registeredUids = registry.AsArray().Select(x => x!.AsObject().Str("Uid")).ToHashSet(Files.Names);
             var priorPlanPath = Files.Child(store.Root, "plan.json");
             var priorPlan = Files.Exists(priorPlanPath) ? Files.Read(priorPlanPath) : null;
@@ -236,8 +245,11 @@ internal sealed class Deployment(LocalStore store, SnapshotVault vault, ITarget 
         }
         bool? accepted = null;
         if (committed && !reconfigure)
+        {
+            report?.Invoke(Diagnostics.ApplyStage.Acceptance);
             try { accepted = await host.Accept(ct); }
             catch { accepted = false; }
+        }
         if (committed) timing.Pass();
         else if (stop.IsCancellationRequested) timing.Cancel();
         return new(committed, restarted, firewall, uncertain || (!committed && partial), accepted, writes.Count, status);

@@ -46,6 +46,8 @@ public static class JobPolicy
     }
 }
 
+public enum ApplyStage { Preflight, Compile, Baseline, Guard, Client, System, Firewall, Verify, Publish, Acceptance }
+
 public sealed class JobHistory(string root)
 {
     readonly Records logs = new(root);
@@ -103,6 +105,11 @@ public sealed class JobHistory(string root)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         Files.Save(Files.Child(dir, "status.json"), new { state, finished });
         Files.Save(Files.Child(dir, "job.json"), job with { Finished = finished, Heartbeat = finished, EndEvent = true, Exit = success ? 0 : 1, Cancelled = cancelled });
+    }
+    internal void Report(Guid id, ApplyStage stage)
+    {
+        try { Write(id, new { type = "apply-step", stage = stage.ToString() }); }
+        catch (Exception e) when (e is not OutOfMemoryException) { /* Progress never controls deployment or recovery. */ }
     }
     internal void Write(Guid id, object row)
     {

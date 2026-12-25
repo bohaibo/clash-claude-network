@@ -42,7 +42,7 @@ internal sealed record OperationInputs(Request? Input = null, string? Uid = null
     ReconfigureRequest? Reconfigure = null, Origin[]? Origins = null);
 internal sealed record OperationPorts(ITarget Target, IRestoreTarget? Restore = null, IReconfigureWorker? Reconfigure = null,
     Audit? Audit = null, DrillStore? Drill = null, MaintenanceWorker? Updates = null, TaskSettings? Settings = null);
-internal sealed record OperationResult(bool Completed, bool? Accepted = null, bool? Synced = null, string? Reference = null, Outcome? Publication = null);
+internal sealed record OperationResult(bool Completed, bool? Accepted = null, bool? Synced = null, string? Reference = null, Outcome? Publication = null, bool Skipped = false);
 
 // Executed inside the selected worker. Each subsystem retains its own deployment and journal locks.
 internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, OperationPorts ports, WorkerRole role)
@@ -127,7 +127,8 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
             switch (op)
             {
                 case Operation.Apply:
-                    var outcome = await Deployment().Run(args.Input!, args.Uid!, stop: stop, origins: args.Origins);
+                    var outcome = await Deployment().Run(args.Input!, args.Uid!, stop: stop, origins: args.Origins,
+                        report: stage => history.Report(id, stage));
                     return new(outcome.Committed, outcome.Accepted, Publication: outcome);
                 case Operation.Supplement:
                     await Deployment().Supplement(vault.Value.Default()!, node!, stop);
@@ -172,7 +173,7 @@ internal sealed class Operations(LocalStore store, Lazy<SnapshotVault> vault, Op
                         ports.Updates!.RecoverRules(rules.Value);
                     }
                     var update = await ports.Updates!.Manual(request.Review, stop);
-                    return new(update.Ticket == null && update.State != "关联已变化", Synced: update.SyncFailed ? false : null, Reference: update.Ticket);
+                    return new(update.Ticket == null && update.State != "关联已变化", Synced: update.SyncFailed ? false : null, Reference: update.Ticket, Skipped: update.State == "关联已变化");
                 case Operation.RecoverRules:
                     ports.Updates!.RecoverRules(rules!.Value); return new(true);
                 case Operation.RecoverSettings:

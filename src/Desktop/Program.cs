@@ -31,7 +31,7 @@ internal static class Program
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
             .FirstOrDefault()?.InformationalVersion;
         var trimmed = raw?.Split('+')[0].Trim();
-        return string.IsNullOrEmpty(trimmed) ? "3.0.3" : trimmed;
+        return string.IsNullOrEmpty(trimmed) ? "3.0.4" : trimmed;
     }
 
     internal static string FormatFailure(Exception error)
@@ -156,7 +156,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            if (HostProtocol.Live && args is ["--local-worker", _, _])
+            if (HostProtocol.Live && (args is ["--local-worker", _, _] || HostProtocol.Background(args) == "rules"))
             {
                 try { RecordFailure(new LocalStore(AppContext.BaseDirectory), "worker-failure.json", ex); }
                 catch { /* Diagnostic failures must not interfere with recovery. */ }

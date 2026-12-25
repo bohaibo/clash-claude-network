@@ -184,6 +184,15 @@ public static class Rehearsal
             input = input with { Sources = original.Sources(), Effective = original.Effective };
             var operations = new Operations(store, new Lazy<SnapshotVault>(() => vault), new(host), WorkerRole.Administrator);
             var result = (await operations.Run(new(Operation.Apply, "APPLY"), new(input, "demo"))).Publication!;
+            if (fault == Scenario.Normal)
+            {
+                var records = new Diagnostics.Records(store.Root);
+                var history = new Diagnostics.JobHistory(store.Root);
+                var job = records.Recent(Diagnostics.FolderKind.Jobs).Single(id => history.Load(id).Action == Operation.Apply);
+                var stages = records.Events(job).Where(row => row["type"]?.ToString() == "apply-step")
+                    .Select(row => row["stage"]?.ToString());
+                That(stages.SequenceEqual(Enum.GetNames<Diagnostics.ApplyStage>()));
+            }
             var id = vault.Default()!;
             var baseline = vault.Verify(id);
             if (fault == Scenario.Reconfigure)

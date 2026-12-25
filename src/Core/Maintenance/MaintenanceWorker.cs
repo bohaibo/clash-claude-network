@@ -16,24 +16,122 @@ public sealed class MaintenanceWorker(string root, TaskSettings settings, IRuleF
     public void RecoverRules(Guid id) => rules.Recover(id);
     public async Task<int> Scheduled(CancellationToken stop)
     {
+        Schedule requested;
         try
         {
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(stop);
-            budget.CancelAfter(TimeSpan.FromMinutes(3.5));
-            var requested = Schedule.Load(root);
+            requested = Schedule.Load(root);
             if (requested.Mode != "scheduled" || !settings.Matches(requested)) return 2;
-            var result = await rules.Run(true, null, budget.Token);
-            return result switch
-            {
-                { Ticket: not null } => 4,
-                { State: "关联已变化" } => 5,
-                { SyncFailed: true } => 6,
-                _ => 0
-            };
         }
         catch (OperationCanceledException) { return 7; }
         catch (IOException) { return 8; }
         catch { return 1; }
+
+        var history = new Diagnostics.JobHistory(root);
+        var jobId = Guid.NewGuid();
+        bool logged = false;
+        try
+        {
+            history.Begin(jobId, Operation.UpdateRules, DateTimeOffset.UtcNow, true);
+            logged = true;
+        }
+        catch { /* Diagnostic failures must not block scheduled updates. */ }
+
+        int code = 1;
+        string summary = "定时规则更新 · 执行失败";
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            budget.CancelAfter(TimeSpan.FromMinutes(3.5));
+            requested = Schedule.Load(root);
+            if (requested.Mode != "scheduled" || !settings.Matches(requested))
+            {
+                code = 2;
+                summary = "定时规则更新 · 定时设置已变更，已跳过";
+                return code;
+            }
+            var result = await rules.Run(true, null, budget.Token);
+            (code, summary) = result switch
+            {
+                { Ticket: not null } => (4, "定时规则更新 · 规则变化幅度较大，已暂停等待人工确认"),
+                { State: "关联已变化" } => (5, "定时规则更新 · 当前订阅关联已变化，已跳过"),
+                { SyncFailed: true } => (6, "定时规则更新 · 规则已更新，但多设备 Gist 同步失败"),
+                _ => (0, $"定时规则更新 · {result.State}")
+            };
+            return code;
+        }
+        catch (OperationCanceledException)
+        {
+            code = 7;
+            summary = "定时规则更新 · 执行超时或已取消";
+            return code;
+        }
+        catch (InvalidDataException ex) when (RuleDownload.IsError(ex))
+        {
+            code = 1;
+            summary = "定时规则更新 · 规则下载失败或超时";
+            return code;
+        }
+        catch (IOException)
+        {
+            code = 8;
+            summary = "定时规则更新 · 本地文件或锁被占用";
+            return code;
+        }
+        catch (InvalidDataException ex)
+        {
+            code = 1;
+            summary = ex.Message switch
+            {
+                "首次迁移需手动更新" => "定时规则更新 · 首次来源迁移需手动更新",
+                "私有域或 LAN 发生变化" => "定时规则更新 · 私有域或 LAN 规则发生变化，已阻止发布",
+                "新增过宽覆盖，禁止发布" => "定时规则更新 · 新增过宽网段覆盖，已阻止发布",
+                "来源记录不足，停止发布" => "定时规则更新 · 规则来源记录不足，已停止发布",
+                "保护策略变化，需重新配置" => "定时规则更新 · 保护策略变化，需重新配置",
+                "订阅、脚本或缓存已变化，请重新检查" => "定时规则更新 · 订阅、脚本或缓存已变化，请重新检查",
+                _ => "定时规则更新 · 校验未通过"
+            };
+            return code;
+        }
+        catch
+        {
+            code = 1;
+            summary = "定时规则更新 · 执行失败";
+            return code;
+        }
+        finally
+        {
+            if (logged) FinalizeScheduledLog(root, history, jobId, code, summary);
+        }
+    }
+
+    internal static void RecordScheduledFailure(string root, string summary, int code)
+    {
+        try
+        {
+            var history = new Diagnostics.JobHistory(root);
+            var jobId = Guid.NewGuid();
+            history.Begin(jobId, Operation.UpdateRules, DateTimeOffset.UtcNow, true);
+            FinalizeScheduledLog(root, history, jobId, code, summary);
+        }
+        catch { /* Diagnostic failures must not mask the original error. */ }
+    }
+
+    static void FinalizeScheduledLog(string root, Diagnostics.JobHistory history, Guid jobId, int code, string summary)
+    {
+        try
+        {
+            string line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}  {summary}";
+            string jobDir = Directory.CreateDirectory(Files.Child(root, "gui/jobs/" + jobId.ToString("N"))).FullName;
+            Files.Atomic(Files.Child(jobDir, "console.log"), Encoding.UTF8.GetBytes(line));
+            history.Write(jobId, new { type = "scheduled-result", code, summary });
+            if (code is not (0 or 6))
+            {
+                string errorDir = Directory.CreateDirectory(Files.Child(root, "errors/" + jobId.ToString("N"))).FullName;
+                Files.Atomic(Files.Child(errorDir, "error.log"), Encoding.UTF8.GetBytes(line));
+            }
+            history.End(jobId, success: code is 0 or 6, cancelled: code == 7);
+        }
+        catch { /* Diagnostic failures must not change the scheduled exit code. */ }
     }
 }
 

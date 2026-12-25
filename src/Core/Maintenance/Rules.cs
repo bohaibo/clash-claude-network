@@ -10,6 +10,17 @@ using static NetworkManager.Core.Configuration.Model;
 
 namespace NetworkManager.Core.Maintenance;
 
+public static class RuleDownload
+{
+    const string Key = "NetworkManager.RuleDownload";
+    public static InvalidDataException Error(string message, Exception? inner = null)
+    {
+        var ex = new InvalidDataException(message, inner);
+        ex.Data[Key] = true;
+        return ex;
+    }
+    public static bool IsError(Exception ex) => ex is InvalidDataException && ex.Data[Key] is true;
+}
 public sealed record Origin(string Url, string Sha256, int Count);
 public sealed record Bundle(Lists Lists, Origin[] Sources)
 {
@@ -27,7 +38,23 @@ public sealed record Bundle(Lists Lists, Origin[] Sources)
             var rows = await Task.WhenAll(Names.Select(async (name, i) =>
             {
                 string url = Root + name + ".txt";
-                var bytes = await read(new Uri(url), limit.Token).WaitAsync(limit.Token);
+                byte[] bytes;
+                try
+                {
+                    bytes = await read(new Uri(url), limit.Token).WaitAsync(limit.Token);
+                }
+                catch (OperationCanceledException) when (!stop.IsCancellationRequested && limit.IsCancellationRequested)
+                {
+                    throw RuleDownload.Error("规则下载超时，请检查网络连接与代理状态后重试");
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException)
+                {
+                    throw RuleDownload.Error(
+                        ex is InvalidDataException && !string.IsNullOrWhiteSpace(ex.Message)
+                            ? ex.Message
+                            : "规则下载失败，请检查连接后重试，未使用旧缓存",
+                        ex);
+                }
                 var values = Parse(i, bytes);
                 return (values, source: new Origin(url, Files.Hash(bytes), values.Length));
             }));
@@ -35,7 +62,7 @@ public sealed record Bundle(Lists Lists, Origin[] Sources)
         }
         catch (OperationCanceledException) when (!stop.IsCancellationRequested && limit.IsCancellationRequested)
         {
-            throw new InvalidDataException("规则下载超时，请检查网络连接与代理状态后重试");
+            throw RuleDownload.Error("规则下载超时，请检查网络连接与代理状态后重试");
         }
     }
 

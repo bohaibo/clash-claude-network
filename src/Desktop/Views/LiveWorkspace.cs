@@ -140,6 +140,7 @@ internal sealed partial class LiveWorkspace : Grid
     readonly TextBlock schedBadgeText = new() { FontSize = 12, FontWeight = FontWeights.SemiBold };
     bool scheduleActive;
     readonly Button updateNowBtn = new() { Content = "立即更新分流规则" };
+    readonly Button approveReviewBtn = new() { Content = "审核并应用待确认更新", Visibility = Visibility.Collapsed };
     readonly Button saveScheduleBtn = new() { Content = "保存定时设置" };
     readonly Button disableScheduleBtn = new() { Content = "停用定时更新" };
     readonly TextBlock rulesNotice = new();
@@ -763,7 +764,18 @@ internal sealed partial class LiveWorkspace : Grid
 
         RenderHero(plan, state, pending);
         UpdateApplyEnabled();
+        UpdateActionButtons();
         UpdateFooterStatus();
+    }
+
+    void UpdateActionButtons()
+    {
+        bool ready = !busy && currentPending == null;
+        fullAuditBtn.IsEnabled = ready;
+        quickVerifyBtn.IsEnabled = ready;
+        saveSnapBtn.IsEnabled = ready;
+        UpdateRestoreButton();
+        UpdateRuleButtons();
     }
 
     void SetBusy(bool value, bool showDock = true)
@@ -772,14 +784,8 @@ internal sealed partial class LiveWorkspace : Grid
         nav.IsEnabled = !value;
         topRefresh.IsEnabled = !value && !refreshing;
         UpdateApplyEnabled();
-        fullAuditBtn.IsEnabled = !value && currentPending == null;
-        quickVerifyBtn.IsEnabled = !value && currentPending == null;
-        saveSnapBtn.IsEnabled = !value && currentPending == null;
-        restoreSnapBtn.IsEnabled = !value && currentPending == null && snapshotPicker?.SelectedSnapshot is { Valid: true };
+        UpdateActionButtons();
         snapshotHost.IsEnabled = !value;
-        updateNowBtn.IsEnabled = !value && currentPending == null && hasPlan;
-        saveScheduleBtn.IsEnabled = !value && currentPending == null && hasPlan;
-        disableScheduleBtn.IsEnabled = !value && currentPending == null && hasPlan && scheduleActive;
         bypassCard.IsEnabled = !value;
         UpdateBypassDirtyUi();
         pendingButton.IsEnabled = !value;
@@ -929,6 +935,35 @@ internal sealed partial class LiveWorkspace : Grid
             ws.nav.SelectedIndex = 1;
             host.UpdateLayout();
             Require(ws.schedBadge.IsVisible && ws.schedBadgeText.Text == "未启用", "schedule status badge shows clear inactive text");
+            ws.hasPlan = false;
+            ws.scheduleActive = true;
+            ws.UpdateRuleButtons();
+            Require(!ws.updateNowBtn.IsEnabled && ws.disableScheduleBtn.IsEnabled, "disable schedule allowed without plan when active");
+            ws.scheduleActive = false;
+            ws.hasPlan = true;
+            var sampleReview = new Review(new(10000, 100, 50), new(3000, 50, 20), 1024, 512, false, false, true);
+            var reviewSummary = JsonSerializer.SerializeToUtf8Bytes(new { reviews = new[] { sampleReview }, ids = new[] { "main" } });
+            File.WriteAllBytes(Path.Combine(temp.Root, "review-summary.json"), reviewSummary);
+            File.WriteAllBytes(Path.Combine(temp.Root, "review.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Id = new string('d', 64),
+                Fingerprint = new string('e', 64),
+                Summary = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(reviewSummary))
+            }));
+            ws.manualUpdatePanel.Load(temp.Root, false);
+            ws.UpdateRuleButtons();
+            Require(ws.approveReviewBtn.Visibility == Visibility.Visible && ws.approveReviewBtn.IsEnabled, "approveReviewBtn visible when pending review exists");
+            pending = new(9, new string('a', 32), "上次规则更新尚未完成", "请先恢复");
+            await ws.RefreshHomeAndPendingAsync();
+            Require(!ws.updateNowBtn.IsEnabled && !ws.approveReviewBtn.IsEnabled, "RefreshHomeAndPendingAsync disables rule buttons when pending");
+            pending = null;
+            await ws.RefreshHomeAndPendingAsync();
+            Require(ws.updateNowBtn.IsEnabled && ws.approveReviewBtn.IsEnabled, "RefreshHomeAndPendingAsync re-enables rule buttons when clear");
+            File.Delete(Path.Combine(temp.Root, "review.json"));
+            File.Delete(Path.Combine(temp.Root, "review-summary.json"));
+            ws.manualUpdatePanel.Load(temp.Root, false);
+            ws.UpdateRuleButtons();
+            Require(ws.approveReviewBtn.Visibility == Visibility.Collapsed, "approveReviewBtn hidden when review cleared");
             Require(ws.schedBadge.CornerRadius.TopLeft == 6 && ws.schedBadge.BorderThickness.Left == 1 &&
                     ws.heroBadge.CornerRadius.TopLeft == 6 && ws.heroBadge.BorderThickness.Left == 1, "badges use unified rounded-rect theme style");
             await ws.LoadSnapshotsAsync();

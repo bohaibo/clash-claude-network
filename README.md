@@ -1,4 +1,4 @@
-# 网络配置中心（v3.0.3）
+# 网络配置中心（v3.0.4）
 
 配合 **Clash Verge Rev** 使用的 Windows 11 桌面小工具，帮你把这台电脑的 **固定海外节点分流、防漏流防火墙、关闭 IPv6、地区与时区匹配、浏览器 WebRTC 防护** 一次性配好。同时支持随时 **一键还原** 和 **导出配置给手机/另一台电脑**。
 
@@ -14,7 +14,7 @@
 3. 已经在 Clash Verge Rev 中导入了你的订阅，并且能看到可用的海外节点。
 
 ### 第 1 步：下载并解压正式版
-- 从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 下载 **`NetworkManager-3.0.3-win-x64.zip`**（注意：**不要下载**名字里带 `-preview` 的离线预览包）。
+- 从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 下载 **`NetworkManager-3.0.4-win-x64.zip`**（注意：**不要下载**名字里带 `-preview` 的离线预览包）。
 - 把压缩包**完整解压**到一个独立的普通文件夹，例如桌面或 `D:\NetworkManager`。不要直接双击压缩包里的程序运行。
 
 ### 第 2 步：普通权限双击打开
@@ -106,6 +106,14 @@ pwsh -NoProfile -File build.ps1 -NoRestore -Live -ReleasePublicKey .local/releas
 - `.github/workflows/offline.yml`：Windows runner 离线构建与回归工作流
 
 本机运行数据、快照、订阅、节点、日志、私钥与构建产物全部位于 `.gitignore` 忽略的 `.local/` 中，严禁提交或发布。
+
+### 配置进度与计时
+
+旧版底部面板只读取验收步骤。配置期间没有步骤可显示，心跳超过 30 秒还会导致耗时显示为未知。从 v3.0.4 起，程序在确认提交时开始计时，包含等待授权、准备规则和验收的时间，每秒刷新，任务结束时停止。展开「任务日志」还可查看有终止记录的单项任务耗时。
+
+配置阶段按实际执行顺序记录，每 3 秒读取一次，结束时再读取一次。进度条反映已完成的阶段比例，不预测剩余时间。阶段记录只包含固定步骤名，不能作为配置成功或恢复成功的依据。日志写入失败不触发重试配置。
+
+离线回归由 `Rehearsal.Run` 核对配置阶段顺序，`JobDock.Verify` 检查配置转入验收时的日志连续性、心跳过期、启动失败、取消、计时停止与再次启动。
 
 ### 未验证事项与免责声明
 - 本工具不保证 Claude 服务可用性或账号资格，不规避平台风控。

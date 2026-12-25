@@ -104,10 +104,14 @@ internal sealed partial class LiveWorkspace
         manualCard.Children.Add(TitleText("手动更新分流规则"));
         manualCard.Children.Add(MutedText("从可信规则源拉取最新国内域名与 IP 直连列表；如果变化幅度较大，会先暂停并请你人工确认。", new Thickness(0, 3, 0, 10)));
         manualCard.Children.Add(manualUpdatePanel);
-        updateNowBtn.Margin = new Thickness(0, 12, 0, 0);
-        updateNowBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        var manualBtns = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        updateNowBtn.Margin = new Thickness(0, 0, 10, 6);
+        approveReviewBtn.Margin = new Thickness(0, 0, 0, 6);
         updateNowBtn.Click += async (_, _) => await UpdateRulesNowAsync();
-        manualCard.Children.Add(updateNowBtn);
+        approveReviewBtn.Click += async (_, _) => await ApprovePendingReviewAsync();
+        manualBtns.Children.Add(updateNowBtn);
+        manualBtns.Children.Add(approveReviewBtn);
+        manualCard.Children.Add(manualBtns);
         stack.Children.Add(Card(manualCard));
 
         var schedCard = new StackPanel();
@@ -155,6 +159,17 @@ internal sealed partial class LiveWorkspace
         }
     }
 
+    void UpdateRuleButtons()
+    {
+        bool ready = !busy && currentPending == null;
+        bool hasReview = manualUpdatePanel.PendingReview != null;
+        approveReviewBtn.Visibility = hasReview ? Visibility.Visible : Visibility.Collapsed;
+        updateNowBtn.IsEnabled = ready && hasPlan;
+        approveReviewBtn.IsEnabled = ready && hasPlan && hasReview;
+        saveScheduleBtn.IsEnabled = ready && hasPlan;
+        disableScheduleBtn.IsEnabled = ready && scheduleActive;
+    }
+
     async Task LoadRulesAsync()
     {
         try
@@ -181,14 +196,16 @@ internal sealed partial class LiveWorkspace
                 scheduleActive = false;
                 ApplyBadgeStyle(schedBadge, schedBadgeText, "未启用", "SurfaceMuted", "#F8FAFC", "CardBorder", "#E4EAF2", "TextMuted", "#64748B");
             }
-            updateNowBtn.IsEnabled = !busy && currentPending == null && hasPlan;
-            saveScheduleBtn.IsEnabled = !busy && currentPending == null && hasPlan;
-            disableScheduleBtn.IsEnabled = !busy && currentPending == null && hasPlan && scheduleActive;
-            rulesNotice.Text = !hasPlan
-                ? "完成「一键配置」后才可手动更新或设置定时规则更新。"
-                : (cfg.Mode == "scheduled" && hasFile && HostProtocol.Live && !registered
-                    ? "定时配置尚未注册到 Windows 计划任务，请点击「保存定时设置」重新启用。"
-                    : "");
+            UpdateRuleButtons();
+            rulesNotice.Text = !hasPlan && scheduleActive
+                ? "检测到未停用的定时规则更新任务，可点击「停用定时更新」清除；完成「一键配置」后才可手动更新或重新配置定时。"
+                : !hasPlan
+                    ? "完成「一键配置」后才可手动更新或设置定时规则更新。"
+                    : (cfg.Mode == "scheduled" && hasFile && HostProtocol.Live && !registered
+                        ? "定时配置尚未注册到 Windows 计划任务，请点击「保存定时设置」重新启用。"
+                        : manualUpdatePanel.PendingReview != null
+                            ? "检测到规则大幅变更待人工确认，请点击「审核并应用待确认更新」查看差异并决定是否应用。"
+                            : "");
         }
         catch
         {
@@ -202,8 +219,13 @@ internal sealed partial class LiveWorkspace
         SetBusy(true);
         try
         {
-            int code = await LiveActions.Execute(8, "", "", _ => ConfirmDialog("立即检查并更新本机国内分流规则？"), owner: owner, dock: dock);
-            if (code is 0 or 6) manualUpdatePanel.Load(data.Root, false);
+            int code = await LiveActions.Execute(8, "", "", _ => ConfirmDialog("立即检查并更新本机国内分流规则？"), owner: owner, dock: dock, reviewConfirm: ConfirmDialog);
+            manualUpdatePanel.Load(data.Root, false);
+            if (code is 0 or 6)
+            {
+                InvalidatePages();
+                await acceptanceView.Refresh(true);
+            }
             rulesNotice.Text = LiveActions.Result(code);
             MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
         }
@@ -216,22 +238,77 @@ internal sealed partial class LiveWorkspace
         {
             SetBusy(false);
             await RefreshHomeAndPendingAsync();
+            UpdateRuleButtons();
+        }
+    }
+
+    async Task ApprovePendingReviewAsync()
+    {
+        if (fixture || busy) return;
+        var pending = RuleJob.PendingReview(data.Root);
+        if (pending == null)
+        {
+            manualUpdatePanel.Load(data.Root, false);
+            UpdateRuleButtons();
+            rulesNotice.Text = "当前没有待确认的规则更新。";
+            return;
+        }
+        var approved = UpdatePanel.Approval(pending.Value.Id, pending.Value.Changes, ConfirmDialog);
+        if (approved == null)
+        {
+            rulesNotice.Text = "已取消。";
+            return;
+        }
+        SetBusy(true);
+        try
+        {
+            int code = await LiveActions.Execute(8, pending.Value.Id, "", _ => true, owner: owner, dock: dock);
+            manualUpdatePanel.Load(data.Root, false);
+            if (code is 0 or 6)
+            {
+                InvalidatePages();
+                await acceptanceView.Refresh(true);
+            }
+            rulesNotice.Text = LiveActions.Result(code);
+            MessageBox.Show(owner, LiveActions.Result(code), "网络配置中心");
+        }
+        catch (Exception error)
+        {
+            LogBrokerFailure(error);
+            rulesNotice.Text = "规则更新未完成，请查看事务与错误日志。";
+        }
+        finally
+        {
+            SetBusy(false);
+            await RefreshHomeAndPendingAsync();
+            UpdateRuleButtons();
         }
     }
 
     async Task SaveScheduleAsync()
     {
         if (fixture || busy) return;
+        Schedule sched;
+        try { sched = scheduleUpdatePanel.Read(); }
+        catch { rulesNotice.Text = "请检查 1–365 天及 HH:MM 时间格式。"; return; }
         SetBusy(true);
         try
         {
-            var sched = scheduleUpdatePanel.Read();
             int code = await LiveActions.Execute(12, sched.Time, sched.Days.ToString(), ConfirmDialog, owner: owner, dock: dock);
             rulesNotice.Text = code == 0 ? $"已保存定时更新：每 {sched.Days} 天 {sched.Time}。" : LiveActions.Result(code);
             if (code == 0) await LoadRulesAsync();
         }
-        catch { rulesNotice.Text = "请检查 1–365 天及 HH:MM 时间格式。"; }
-        finally { SetBusy(false); await RefreshHomeAndPendingAsync(); }
+        catch (Exception error)
+        {
+            LogBrokerFailure(error);
+            rulesNotice.Text = "保存定时设置未完成，请查看事务与错误日志。";
+        }
+        finally
+        {
+            SetBusy(false);
+            await RefreshHomeAndPendingAsync();
+            UpdateRuleButtons();
+        }
     }
 
     async Task DisableScheduleAsync()
@@ -244,7 +321,16 @@ internal sealed partial class LiveWorkspace
             rulesNotice.Text = code == 0 ? "已停用定时规则更新。" : LiveActions.Result(code);
             if (code == 0) await LoadRulesAsync();
         }
-        catch { rulesNotice.Text = "无法停用定时任务，请核对事务记录。"; }
-        finally { SetBusy(false); await RefreshHomeAndPendingAsync(); }
+        catch (Exception error)
+        {
+            LogBrokerFailure(error);
+            rulesNotice.Text = "无法停用定时任务，请核对事务与错误日志。";
+        }
+        finally
+        {
+            SetBusy(false);
+            await RefreshHomeAndPendingAsync();
+            UpdateRuleButtons();
+        }
     }
 }

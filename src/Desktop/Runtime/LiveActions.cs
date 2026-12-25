@@ -173,7 +173,7 @@ internal static class LiveActions
         action.Validate();
         return action;
     }
-    internal static async Task<int> Execute(int i, string first, string second, Func<string, bool> confirm, Selection? choice = null, string? revision = null, Window? owner = null, SelectionForm? form = null, JobDock? dock = null)
+    internal static async Task<int> Execute(int i, string first, string second, Func<string, bool> confirm, Selection? choice = null, string? revision = null, Window? owner = null, SelectionForm? form = null, JobDock? dock = null, Func<string, bool>? reviewConfirm = null)
     {
         if (!HostProtocol.Live || Session.Elevated || i < 1 || i > Labels.Length) return 2;
         if (i is not (1 or 12) && second != "" || i is not (1 or 2 or 8 or 9 or 10 or 11 or 12) && first != "") return 2;
@@ -243,12 +243,12 @@ internal static class LiveActions
             {
                 if (dock == null) return (await Task.Run(() => Broker.Send(request, default))).Code;
                 return await dock.Track(journalRoot: new LocalStore(AppContext.BaseDirectory).Root, request.NeedsAdmin(),
-                    ready => Task.Run(async () => (await Broker.Send(request, default, ready)).Code));
+                    ready => Task.Run(async () => (await Broker.Send(request, default, ready)).Code), applying: request.Action?.Action == Operation.Apply);
             }
             int status = await Submit(msg);
             if (status != 9 || i != 8 || first.Length != 0) return status;
             var review = RuleJob.ReviewTicket(new LocalStore(AppContext.BaseDirectory).Root);
-            var actionToApply = UpdatePanel.Approval(review.Id, review.Changes, confirm);
+            var actionToApply = UpdatePanel.Approval(review.Id, review.Changes, reviewConfirm ?? confirm);
             if (actionToApply == null) return 3;
             var approved = msg with { Action = actionToApply };
             return await Submit(approved);
@@ -261,6 +261,7 @@ internal static class LiveActions
         3 => "已取消。",
         4 => "已应用，验收未通过。",
         6 => "规则更新完成，设备同步失败。",
+        9 => "规则变化幅度较大，已暂停等待人工确认。",
         10 => "配置未提交，防火墙已回滚。其他系统设置仍需复核。",
         11 => "配置未提交，恢复未确认。请先检查恢复记录。",
         12 => "配置已提交，看护状态待核实。请检查恢复及验收记录。",
@@ -269,6 +270,10 @@ internal static class LiveActions
         15 => "规则下载失败或超时，请检查网络连接与代理状态后重试。",
         16 => "完整网络验收未通过，请在「网络与规则」查看各阶段详情。",
         17 => "快速连通性检查未通过，请检查当前代理节点与网络状态。",
+        18 => "规则来源校验未通过（可能存在来源异常、过宽网段或私有/LAN 规则变化），已阻止发布。",
+        19 => "订阅配置或规则来源已变化，本次审核已失效，请重新检查并更新。",
+        20 => "当前配置保护策略已变化，请先在「一键配置」重新应用配置。",
+        21 => "当前激活的订阅关联已变化，规则更新已跳过；请确认 Clash 当前配置或重新执行一键配置。",
         _ => "操作未完成，请核对任务记录及待恢复事务。"
     };
     static int SelectNumber(string[] options, string title, TextReader input, TextWriter output)
@@ -526,6 +531,9 @@ internal static class LiveActions
         check(656, SelectNumber(["earlier", "later"], "恢复点", new StringReader("bad\n3\n\n"), output) < 0 &&
             output.ToString().Split("请输入 1 到 2").Length == 3);
         check(657, !Result(1).Contains("操作完成") && Result(15).Contains("规则下载") &&
+            Result(9).Contains("待人工确认") && !Result(9).Contains("操作未完成") &&
+            Result(18).Contains("来源校验") && Result(19).Contains("审核已失效") &&
+            Result(20).Contains("保护策略") && Result(21).Contains("订阅关联已变化") &&
             Result(16).Contains("完整网络验收未通过") && !Result(16).Contains("操作未完成") &&
             Result(17).Contains("快速连通性检查未通过"));
         check(662, Result(10).Contains("防火墙已回滚") && !Result(11).Contains("已回滚") && Result(12).Contains("待核实"));
