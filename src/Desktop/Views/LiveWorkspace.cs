@@ -68,6 +68,10 @@ internal sealed partial class LiveWorkspace : Grid
     readonly StateComparisonCard comparisonCard = new();
     StatePreview? latestStatePreview;
     int previewLoadGen;
+    readonly SingleFlight<StatePreview> previewReads = new();
+    Task? homeRefresh;
+    Task<LocalState>? acceptanceRead;
+    bool initialized;
     readonly System.Windows.Controls.Primitives.UniformGrid statusTilesGrid = new() { Columns = 4, Margin = new Thickness(0, 0, 0, 14) };
     (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileNode;
     (Button Card, Ellipse Dot, TextBlock Value, TextBlock Detail) tileDrift;
@@ -108,10 +112,12 @@ internal sealed partial class LiveWorkspace : Grid
     readonly StackPanel policyRows = new();
 
     // Bypass page state
-    BypassView? savedGroups;
-    readonly List<PrivateGroup> draftGroups = [];
+    readonly BypassDraft draft = new();
+    BypassView? savedGroups => draft.Saved;
+    List<PrivateGroup> draftGroups => draft.Groups;
     int editingIndex = -1;
-    bool bypassDirty;
+    bool bypassDirty => draft.Dirty || !string.IsNullOrWhiteSpace(appInputBox.Text) ||
+        !string.IsNullOrWhiteSpace(domainInputBox.Text) || !string.IsNullOrWhiteSpace(ipInputBox.Text);
     bool syncingBypassForm;
     bool hasPendingCleanup;
     readonly Border bypassDirtyBanner = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 12) };
@@ -228,7 +234,7 @@ internal sealed partial class LiveWorkspace : Grid
         bypass = new BypassService(data.Root);
         liveLogs = new Records(data.Root);
         journal = new Journal(data.Root);
-        acceptanceView = new AcceptanceView(this.readAcceptance) { ShowRefreshButton = false };
+        acceptanceView = new AcceptanceView(SharedAcceptanceRead) { ShowRefreshButton = false };
 
         ApplyStyle(topRefresh, "SecondaryButton");
         ApplyStyle(reloadSubsButton, "SecondaryButton");
@@ -308,9 +314,10 @@ internal sealed partial class LiveWorkspace : Grid
         {
             Loaded += async (_, _) =>
             {
+                if (initialized) return;
+                initialized = true;
                 await RefreshHomeAndPendingAsync();
-                await LoadSourcesAsync(false);
-                _ = LoadStatePreviewAsync(autoExpand: false);
+                if (currentPending == null && (!hasPlan || setupExpandedByUser)) await LoadSourcesAsync(false);
                 _ = CheckSoftwareAsync(false);
             };
         }
@@ -325,20 +332,37 @@ internal sealed partial class LiveWorkspace : Grid
     void InvalidatePages()
     {
         groupsLoaded = false;
-        syncLoaded = false;
+        InvalidateSync();
         snapshotsLoaded = false;
         RefreshPendingCleanupFlag();
+    }
+
+    void InvalidateSync()
+    {
+        ++syncGen;
+        syncLoaded = syncLoading = false;
+        SetSyncButtons(false);
     }
 
     void BeginOp()
     {
         activeOps++;
+        nav.IsEnabled = topRefresh.IsEnabled = false;
+        syncLinksRow.IsEnabled = saveTokenBtn.IsEnabled = clearTokenBtn.IsEnabled = false;
+        SetSyncButtons(false);
         UpdateFooterStatus();
     }
 
     void EndOp()
     {
         if (activeOps > 0) activeOps--;
+        if (!busy && activeOps == 0)
+        {
+            nav.IsEnabled = true;
+            topRefresh.IsEnabled = !refreshing;
+            syncLinksRow.IsEnabled = saveTokenBtn.IsEnabled = clearTokenBtn.IsEnabled = true;
+            SetSyncButtons(syncLoaded);
+        }
         if (!IsBusy) busyCloseBanner.Visibility = Visibility.Collapsed;
         UpdateFooterStatus();
     }
@@ -355,7 +379,7 @@ internal sealed partial class LiveWorkspace : Grid
         {
             footerDot.Fill = BrushOf("DangerText", "#B42318");
             footerStatus.Foreground = BrushOf("DangerText", "#B42318");
-            footerStatus.Text = "有未完成的恢复";
+            footerStatus.Text = currentPending.ReadFailure ? "配置状态待核实" : "有未完成的恢复";
         }
         else if (!fixture && sourcesLoaded && sourceRevision == null)
         {
@@ -439,7 +463,6 @@ internal sealed partial class LiveWorkspace : Grid
         try
         {
             string file = Path.Combine(root, "plan.json");
-            if (!File.Exists(file)) return null;
             using var doc = JsonDocument.Parse(File.ReadAllBytes(file));
             var el = doc.RootElement;
             string node = el.TryGetProperty("node", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
@@ -451,7 +474,7 @@ internal sealed partial class LiveWorkspace : Grid
                 DateTimeOffset.TryParse(c.GetString(), out var parsed)) at = parsed;
             return new LivePlan(node, region, at, subUid, snapId);
         }
-        catch { return null; }
+        catch (FileNotFoundException) { return null; }
     }
 
     Border BuildSidebar()
@@ -680,7 +703,7 @@ internal sealed partial class LiveWorkspace : Grid
         bodyScroll.ScrollToTop();
         UiMotion.Reveal(pages[i], offsetY: 7, durationMs: 160, immediate: fixture);
         if (fixture) return;
-        if (i == 0) _ = RefreshHomeAndPendingAsync();
+        if (i == 0 && initialized) _ = RefreshHomeAndPendingAsync();
         if (i == 1) { _ = acceptanceView.Refresh(true); _ = LoadRulesAsync(); }
         if (i == 2 && !groupsLoaded) LoadGroups();
         if (i == 3 && !syncLoaded) _ = RefreshSyncAsync();
@@ -689,22 +712,26 @@ internal sealed partial class LiveWorkspace : Grid
 
     async Task RefreshCurrentPage()
     {
-        if (refreshing || busy) return;
-        if (!fixture && nav.SelectedIndex == 2 && bypassDirty &&
-            !ConfirmDialog("临时直连分组有未保存的草稿改动，刷新将放弃这些改动。是否继续？"))
-            return;
-
+        if (refreshing || IsBusy) return;
+        int page = nav.SelectedIndex;
         refreshing = true;
         topRefresh.IsEnabled = false;
         try
         {
             await RefreshHomeAndPendingAsync();
-            if (fixture) return;
-            switch (nav.SelectedIndex)
+            if (fixture || page != nav.SelectedIndex || IsBusy) return;
+            switch (page)
             {
-                case 0: await LoadSourcesAsync(true); await LoadStatePreviewAsync(autoExpand: false); break;
-                case 1: await acceptanceView.Refresh(true); await LoadRulesAsync(); break;
-                case 2: LoadGroups(); break;
+                case 0:
+                    await LoadSourcesAsync(true);
+                    if (page == nav.SelectedIndex && comparisonCard.IsExpanded && !busy)
+                        await LoadStatePreviewAsync();
+                    break;
+                case 1: await LoadRulesAsync(); break;
+                case 2:
+                    if (!bypassDirty || ConfirmDialog("临时直连分组有未保存的草稿改动，刷新将放弃这些改动。是否继续？"))
+                        LoadGroups(replace: true);
+                    break;
                 case 3: await RefreshSyncAsync(); break;
                 case 4: await LoadSnapshotsAsync(); break;
                 case 5: await CheckSoftwareAsync(true); break;
@@ -713,29 +740,40 @@ internal sealed partial class LiveWorkspace : Grid
         finally
         {
             refreshing = false;
-            topRefresh.IsEnabled = !busy;
+            topRefresh.IsEnabled = !busy && activeOps == 0;
         }
     }
 
-    internal async Task RefreshHomeAndPendingAsync()
+    Task<LocalState> SharedAcceptanceRead() =>
+        acceptanceRead is { IsCompleted: false } ? acceptanceRead : acceptanceRead = readAcceptance();
+
+    internal Task RefreshHomeAndPendingAsync() =>
+        homeRefresh is { IsCompleted: false } ? homeRefresh : homeRefresh = ReadHomeAsync(++refreshGen);
+
+    async Task ReadHomeAsync(int gen)
     {
-        int gen = ++refreshGen;
+        await Task.Yield();
+        if (gen != refreshGen) return;
         var pending = await Task.Run(readPending);
         if (gen != refreshGen) return;
-
-        var plan = await Task.Run(readPlan);
-        if (gen != refreshGen) return;
-
-        LocalState? state = null;
-        if (plan != null)
+        LivePlan? plan = null;
+        try { plan = await Task.Run(readPlan); }
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            try { state = await readAcceptance(); }
+            pending ??= new(0, "", "配置状态待核实", "已保存的配置无法读取，已暂停修改。请保留 .local 目录，检查文件和访问权限后刷新。", ReadFailure: true);
+        }
+        if (gen != refreshGen) return;
+        var metadata = Task.Run(ReadOverviewMeta);
+        LocalState? state = null;
+        if (plan != null && pending == null)
+        {
+            try { state = await SharedAcceptanceRead().WaitAsync(TimeSpan.FromSeconds(15)); }
             catch { state = null; }
-            if (gen != refreshGen) return;
         }
 
-        var meta = await Task.Run(ReadOverviewMeta);
+        var meta = await metadata;
         if (gen != refreshGen) return;
+        if (nav.SelectedIndex == 1) acceptanceView.ShowObservation(state, plan != null, pending != null);
         currentPending = pending;
         pendingBanner.Visibility = pending != null ? Visibility.Visible : Visibility.Collapsed;
         if (pending != null)
@@ -794,27 +832,6 @@ internal sealed partial class LiveWorkspace : Grid
         return new OverviewMeta(lastRule, pendingReview, cfg, registered, hasFile, next, bypassTotal, bypassEnabled);
     }
 
-    string[] ReadUpdateSummary()
-    {
-        var items = new List<string>();
-        try
-        {
-            if (RuleJob.PendingReview(data.Root) != null) items.Add("规则变更待审核");
-            items.Add(RuleJob.Last(data.Root)?.At is { } at ? $"上次规则检查 {at.LocalDateTime:MM-dd HH:mm}" : "暂无规则检查时间");
-        }
-        catch { items.Add("规则记录待核实"); }
-        try
-        {
-            var (cfg, registered, exists, next) = fixture
-                ? (Schedule.Load(data.Root), false, false, (DateTime?)null)
-                : WindowsHost.ReadScheduleStatus();
-            items.Add(registered ? next is { } time ? $"下次更新 {time:MM-dd HH:mm}" : "下次更新时间待核实"
-                : exists && cfg.Mode == "scheduled" ? "定时更新待重新保存" : "定时更新未启用");
-        }
-        catch { items.Add("定时状态待核实"); }
-        return items.ToArray();
-    }
-
     void UpdateActionButtons()
     {
         bool ready = !busy && currentPending == null;
@@ -827,9 +844,17 @@ internal sealed partial class LiveWorkspace : Grid
 
     void SetBusy(bool value, bool showDock = true)
     {
+        if (value && !busy)
+        {
+            // A read started before a write cannot publish over its result.
+            refreshGen++;
+            homeRefresh = null;
+            acceptanceRead = null;
+            acceptanceView.Invalidate();
+        }
         busy = value;
-        nav.IsEnabled = !value;
-        topRefresh.IsEnabled = !value && !refreshing;
+        nav.IsEnabled = !value && activeOps == 0;
+        topRefresh.IsEnabled = !value && !refreshing && activeOps == 0;
         setupForm.IsEnabled = !value;
         reloadSubsButton.IsEnabled = !value;
         UpdateApplyEnabled();
@@ -848,7 +873,7 @@ internal sealed partial class LiveWorkspace : Grid
 
         syncAutoRules.IsEnabled = !value;
         syncPlainDirect.IsEnabled = !value;
-        SetSyncButtons(!value && syncSource != null);
+        SetSyncButtons(!value && syncLoaded);
         syncLinksRow.IsEnabled = !value;
         saveTokenBtn.IsEnabled = !value;
         clearTokenBtn.IsEnabled = !value;
@@ -886,259 +911,5 @@ internal sealed partial class LiveWorkspace : Grid
             { Time = DateTimeOffset.UtcNow, Error = error.GetType().Name, error.HResult, Frames = frames }));
         }
         catch { }
-    }
-
-    internal static async Task Verify(Window owner, LocalStore parent)
-    {
-        static void Require(bool ok, string label)
-        {
-            if (!ok) throw new InvalidDataException("LiveWorkspace.Verify failed: " + label);
-        }
-        var temp = new LocalStore(Path.Combine(parent.Root, "live-ui-check-" + Guid.NewGuid().ToString("N")));
-        LivePlan? plan = null;
-        LiveActions.PendingAction? pending = null;
-        Dictionary<Topic, bool?> facts = new();
-        var sampleBefore = new StatePreview(
-            null, "rule", false, false, true, false, false,
-            false, 2, 2, false,
-            "CN", "zh-CN", "China Standard Time", false, false, false,
-            true, true, false, true, false, false,
-            [new BrowserPreview("Chrome", false, false, "未安装"), new BrowserPreview("Edge", false, false, "未安装"), new BrowserPreview("Firefox", false, null, null)],
-            null, DateTimeOffset.UtcNow);
-        var ws = new LiveWorkspace(
-            owner, temp, true,
-            () => plan,
-            () => Task.FromResult(new LocalState(plan != null, plan != null, DateTimeOffset.UtcNow, plan?.ConfiguredAt, "rev", false, [], facts, null)),
-            () => new SourceChoices([], "rev", []),
-            () => [],
-            () => pending,
-            () => sampleBefore);
-        var host = new Window
-        {
-            Owner = owner,
-            Content = ws,
-            Width = 1040,
-            Height = 720,
-            Opacity = 0,
-            ShowActivated = false,
-            ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.Manual,
-            Left = -16000,
-            Top = -16000
-        };
-        host.Show();
-        try
-        {
-            Require(ws.nav.Items.Count == 6, "nav count");
-            Require(ws.nav.SelectedIndex == 0, "default setup page");
-            await ws.LoadStatePreviewAsync(autoExpand: false);
-            Require(!ws.comparisonCard.IsExpanded && ws.comparisonCard.CurrentReport?.Groups.Length == 4,
-                "comparison card collapsed by default with 4 groups");
-            AppDialog.Verify(owner, Require);
-            UpgradeWindow.Verify(owner, Require);
-            for (int i = 0; i < Entries.Length; i++)
-            {
-                ws.nav.SelectedIndex = i;
-                host.UpdateLayout();
-                Require(ws.heading.Text == Entries[i].Name, "heading " + i);
-                Require(ws.pages[i].Visibility == Visibility.Visible, "visible " + i);
-                for (int j = 0; j < Entries.Length; j++)
-                    if (j != i) Require(ws.pages[j].Visibility == Visibility.Collapsed, "collapsed " + j);
-            }
-            ws.nav.SelectedIndex = 0;
-            await ws.RefreshHomeAndPendingAsync();
-            host.UpdateLayout();
-            Require(ws.statusTilesGrid.IsVisible, "status dashboard tiles visible on setup page");
-            Require(ws.tileNode.Value.Text == "尚未配置", "tileNode shows unconfigured");
-            Require(ws.tileDrift.Value.Text == "等待首次配置", "tileDrift shows waiting");
-            Require(ws.setupForm.SimplifiedUi, "simplified ui enabled");
-            Require(!ws.acceptanceView.ShowRefreshButton, "duplicate acceptance refresh hidden");
-            Require(ws.stepperRow.Visibility == Visibility.Visible, "beginner stepper visible");
-            Require(ws.whatCard.Visibility == Visibility.Visible, "whatCard visible when unconfigured");
-            Require(ws.setupBody.Visibility == Visibility.Visible, "setup body visible when unconfigured");
-            Require(ws.pendingBanner.Visibility == Visibility.Collapsed, "pending hidden");
-            Require(ws.manualRecoverExpander.Visibility == Visibility.Collapsed, "manual recovery hidden when clean");
-            Require(ws.footerStatus.Text == "已就绪", "footer ready text");
-
-            pending = new(9, new string('a', 32), "上次规则更新尚未完成", "请先恢复");
-            await ws.RefreshHomeAndPendingAsync();
-            Require(ws.pendingBanner.Visibility == Visibility.Visible, "pending shown");
-            Require(ws.manualRecoverExpander.Visibility == Visibility.Visible, "manual recovery shown when pending");
-            Require(ws.footerStatus.Text == "有未完成的恢复", "footer pending text");
-
-            pending = null;
-            plan = new("Tokyo-01", "JP", DateTimeOffset.UtcNow);
-            facts = new() { [Topic.Node] = true, [Topic.Tun] = true, [Topic.Routing] = true, [Topic.Region] = true, [Topic.Service] = true };
-            await ws.RefreshHomeAndPendingAsync();
-            Require(ws.tileNode.Value.Text == "Tokyo-01", "tileNode shows configured node");
-            Require(ws.tileDrift.Value.Text.Contains("本机一致"), "tileDrift shows consistent when facts true");
-            Require(ws.pendingBanner.Visibility == Visibility.Collapsed, "pending cleared");
-            Require(ws.stepperRow.Visibility == Visibility.Collapsed, "stepper hidden when configured");
-            Require(ws.whatCard.Visibility == Visibility.Collapsed, "whatCard hidden when configured");
-            Require(ws.toggleSetupBtn.Visibility == Visibility.Visible, "toggleSetupBtn visible when configured");
-            Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapsed when configured");
-            ws.toggleSetupBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Require(ws.setupBody.Visibility == Visibility.Visible, "setupBody expands on toggle");
-            Require(ws.comparisonCard.IsExpanded, "comparison card auto-expands when expanding setup form");
-            var sampleAfter = sampleBefore with { FixedNode = "Tokyo-01", TunEnabled = true, StrictRoute = true, Ipv6GlobalDisabled = true, Ipv6EnabledBindings = 0, TimeZone = "Tokyo Standard Time" };
-            var postChoice = new Core.Configuration.Selection("", new("sub", "Tokyo-01"), Region: "JP");
-            ws.comparisonCard.Display(sampleBefore.Compare(postChoice, DateTimeOffset.UtcNow, sampleAfter), isPostApply: true);
-            Require(ws.comparisonCard.CurrentReport is { IsPostApply: true, ChangeCount: > 0 }, "post-apply before/after comparison renders changes");
-            ws.comparisonCard.SetExpanded(false, animate: false);
-            ws.toggleSetupBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Require(ws.setupBody.Visibility == Visibility.Collapsed, "setupBody collapses on toggle");
-            Require(ws.heroTitle.Text.Contains("Tokyo-01"), "configured node shown");
-            Require(ws.moreOps.Visibility == Visibility.Visible, "moreOps visible when configured");
-
-            // Verify live drift detection highlights changed node and timezone
-            facts = new() { [Topic.Node] = false, [Topic.Region] = false, [Topic.Tun] = true };
-            await ws.RefreshHomeAndPendingAsync();
-            Require(ws.tileDrift.Value.Text == "检测到 2 项变化" && ws.tileDrift.Detail.Text.Contains("固定节点偏移") && ws.tileDrift.Detail.Text.Contains("系统时区偏移"),
-                "tileDrift detects node and timezone drift");
-            Require(ws.heroBadgeText.Text == "检测到配置偏移", "heroBadge warns on detected drift");
-            facts = new();
-            await ws.RefreshHomeAndPendingAsync();
-
-            ws.SetBusy(true, showDock: false);
-            Require(ws.IsBusy && ws.dockCard.Visibility == Visibility.Collapsed, "silent busy keeps dock hidden");
-            ws.NotifyBusyCloseBlocked();
-            Require(ws.busyCloseBanner.Visibility == Visibility.Visible, "busy close banner shown");
-            ws.SetBusy(false, showDock: false);
-            Require(!ws.IsBusy && ws.busyCloseBanner.Visibility == Visibility.Collapsed, "busy close banner cleared");
-
-            ws.SetBusy(true);
-            Require(ws.IsBusy && !ws.nav.IsEnabled && ws.footerStatus.Text == "任务执行中…", "busy locks nav and updates footer");
-            Require(!ws.setupForm.IsEnabled && !ws.reloadSubsButton.IsEnabled, "busy locks setup controls");
-            Require(ws.dismissDockBtn.Visibility == Visibility.Collapsed, "dismiss hidden while busy");
-            Require(!ws.snapshotHost.IsEnabled && !ws.checkReleaseBtn.IsEnabled && !ws.syncAutoRules.IsEnabled, "busy locks secondary controls");
-            ws.SetBusy(false);
-            Require(!ws.IsBusy && ws.nav.IsEnabled && ws.footerStatus.Text == "已就绪", "idle unlocks nav");
-            Require(ws.setupForm.IsEnabled && ws.reloadSubsButton.IsEnabled, "idle unlocks setup controls");
-            Require(ws.dismissDockBtn.Visibility == Visibility.Visible, "dismiss visible after busy");
-            ws.dismissDockBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Require(ws.dockCard.Visibility == Visibility.Collapsed, "dismiss hides dock");
-
-            // Verify schedule badge, snapshot button gating, and bypass retry cleanup visibility
-            ws.nav.SelectedIndex = 1;
-            host.UpdateLayout();
-            Require(ws.schedBadge.IsVisible && ws.schedBadgeText.Text == "未启用", "schedule status badge shows clear inactive text");
-            ws.hasPlan = false;
-            ws.scheduleActive = true;
-            ws.UpdateRuleButtons();
-            Require(!ws.updateNowBtn.IsEnabled && ws.disableScheduleBtn.IsEnabled, "disable schedule allowed without plan when active");
-            ws.scheduleActive = false;
-            ws.hasPlan = true;
-            var sampleReview = new Review(new(10000, 100, 50), new(3000, 50, 20), 1024, 512, false, false, true);
-            var reviewSummary = JsonSerializer.SerializeToUtf8Bytes(new { reviews = new[] { sampleReview }, ids = new[] { "main" } });
-            File.WriteAllBytes(Path.Combine(temp.Root, "review-summary.json"), reviewSummary);
-            File.WriteAllBytes(Path.Combine(temp.Root, "review.json"), JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                Id = new string('d', 64),
-                Fingerprint = new string('e', 64),
-                Summary = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(reviewSummary))
-            }));
-            ws.manualUpdatePanel.Load(temp.Root, false);
-            ws.UpdateRuleButtons();
-            Require(ws.approveReviewBtn.Visibility == Visibility.Visible && ws.approveReviewBtn.IsEnabled, "approveReviewBtn visible when pending review exists");
-            pending = new(9, new string('a', 32), "上次规则更新尚未完成", "请先恢复");
-            await ws.RefreshHomeAndPendingAsync();
-            Require(!ws.updateNowBtn.IsEnabled && !ws.approveReviewBtn.IsEnabled, "RefreshHomeAndPendingAsync disables rule buttons when pending");
-            pending = null;
-            await ws.RefreshHomeAndPendingAsync();
-            Require(ws.updateNowBtn.IsEnabled && ws.approveReviewBtn.IsEnabled, "RefreshHomeAndPendingAsync re-enables rule buttons when clear");
-            File.Delete(Path.Combine(temp.Root, "review.json"));
-            File.Delete(Path.Combine(temp.Root, "review-summary.json"));
-            ws.manualUpdatePanel.Load(temp.Root, false);
-            ws.UpdateRuleButtons();
-            Require(ws.approveReviewBtn.Visibility == Visibility.Collapsed, "approveReviewBtn hidden when review cleared");
-            Require(ws.schedBadge.CornerRadius.TopLeft == 6 && ws.schedBadge.BorderThickness.Left == 1 &&
-                    ws.heroBadge.CornerRadius.TopLeft == 6 && ws.heroBadge.BorderThickness.Left == 1, "badges use unified rounded-rect theme style");
-            await ws.LoadSnapshotsAsync();
-            Require(!ws.restoreSnapBtn.IsEnabled, "restore button disabled when empty snapshots");
-            ws.RefreshPendingCleanupFlag();
-            ws.UpdateBypassDirtyUi();
-            Require(!ws.saveGroupsBtn.IsEnabled, "save bypass disabled when not dirty");
-            Require(!ws.disableAllBypassBtn.IsEnabled, "disable all bypass disabled when empty");
-            Require(ws.groupOn.Content.ToString() == "启用此分组", "bypass enable checkbox clear wording");
-            Require(ws.retryCleanupBtn.Visibility == Visibility.Collapsed, "retry cleanup hidden without pending file");
-            File.WriteAllText(Path.Combine(temp.Root, "direct-cleanup.json"), "{}");
-            ws.RefreshPendingCleanupFlag();
-            ws.UpdateBypassDirtyUi();
-            Require(ws.retryCleanupBtn.Visibility == Visibility.Visible, "retry cleanup visible when pending file exists");
-            File.Delete(Path.Combine(temp.Root, "direct-cleanup.json"));
-            ws.RefreshPendingCleanupFlag();
-
-            // Verify Help page has update progress controls and no raw log viewer
-            ws.nav.SelectedIndex = 5;
-            host.UpdateLayout();
-            ws.ShowUpdateInlineProgress("正在下载测试", "步骤说明", 55, true);
-            Require(ws.updateProgressBox.Visibility == Visibility.Visible && ws.updateProgressPct.Text == "55%" && ws.updateProgressBar.Value == 55,
-                "help page inline update progress bar works");
-            ws.HideUpdateInlineProgress();
-            Require(ws.updateProgressBox.Visibility == Visibility.Collapsed, "help page inline update progress hides cleanly");
-            Require(ws.ReadUpdateSummary().Contains("定时更新未启用"), "offline schedule summary");
-            // Verify expanded InspectPending detection (upgrade-pending, restore-pending, guard-active)
-            var pendDir = new LocalStore(Path.Combine(temp.Root, "pend-check"));
-            File.WriteAllText(Path.Combine(pendDir.Root, "upgrade-pending.json"), "{\"Id\":\"" + Guid.NewGuid().ToString() + "\",\"Hash\":\"" + new string('a', 64) + "\"}");
-            Require(LiveActions.InspectPending(pendDir.Root)?.Index == 14, "upgrade pending detected");
-            File.Delete(Path.Combine(pendDir.Root, "upgrade-pending.json"));
-            File.WriteAllText(Path.Combine(pendDir.Root, "restore-pending.json"), "{\"snapshot\":\"" + Path.Combine(pendDir.Root, "snapshots", "20261221-215039").Replace("\\", "\\\\") + "\"}");
-            var rp = LiveActions.InspectPending(pendDir.Root);
-            Require(rp is { Index: 2, Target: "20261221-215039" }, "restore pending detected");
-            File.Delete(Path.Combine(pendDir.Root, "restore-pending.json"));
-            File.WriteAllText(Path.Combine(pendDir.Root, "guard-active.json"), "{}");
-            Require(LiveActions.InspectPending(pendDir.Root)?.Index == 0, "guard active detected");
-            File.Delete(Path.Combine(pendDir.Root, "guard-active.json"));
-
-            Require(AppBrand.IconSource != null, "app icon resource loaded");
-            ProcessPickerDialog.Verify(owner, (ok, label) => Require(ok, label));
-
-            // Verify redesigned bypass page (no quick templates, multi-program batch add, domain/IP normalization)
-            ws.nav.SelectedIndex = 2;
-            host.UpdateLayout();
-            static IEnumerable<string> AllButtonTexts(DependencyObject root)
-            {
-                if (root is Button btn && btn.Content is string s) yield return s;
-                foreach (var child in LogicalTreeHelper.GetChildren(root))
-                {
-                    if (child is DependencyObject d)
-                    {
-                        foreach (var nested in AllButtonTexts(d)) yield return nested;
-                    }
-                }
-            }
-            var bypassBtnLabels = AllButtonTexts(ws.bypassCard).ToArray();
-            Require(!bypassBtnLabels.Any(t => t.Contains("局域网") || t.Contains("微信") || t.Contains("QQ")),
-                "bypass page removed quick template buttons");
-            ws.LoadGroups();
-            ws.CreateNewDraftGroup();
-            ws.groupTitle.Text = "游戏直连";
-            Require(ws.AddRawProcessesForTest("dota2, \"C:\\Program Files\\Alienware\\AlienwareAcc.exe\""), "multi-program batch add succeeds");
-            Require(ws.currentApps.Count == 2 && ws.currentApps.Contains("dota2.exe") && ws.currentApps.Contains("AlienwareAcc.exe"),
-                "multi-program batch add normalizes both apps");
-            Require(ws.bypassDirty && ws.saveGroupsBtn.IsEnabled, "bypass dirty enabled after batch add");
-            Require(!ws.AddRawProcessesForTest("chrome.exe, Claude.exe"), "blocked processes rejected");
-            Require(ws.currentApps.Count == 2 && ws.ruleInputFeedback.Visibility == Visibility.Visible && ws.ruleInputFeedback.Text.Length > 0,
-                "blocked processes leave list unchanged with feedback");
-            Require(ws.AddRawDomainsForTest("https://www.example.invalid/home, *.demo.invalid"), "domain batch add succeeds");
-            Require(ws.currentDomains.Count == 2 && ws.currentDomains.Contains("www.example.invalid") && ws.currentDomains.Contains("+.demo.invalid"),
-                "domain normalization works");
-            Require(ws.AddRawIpsForTest("192.168.1.9/24"), "ip add succeeds");
-            Require(ws.currentIps.Count == 1 && ws.currentIps[0] == "192.168.1.0/24", "ip normalization works");
-            ws.RemoveRuleEntry(BypassRuleKind.Apps, "dota2.exe");
-            Require(ws.currentApps.Count == 1 && ws.currentApps[0] == "AlienwareAcc.exe", "chip removal works");
-            ws.LoadGroups();
-
-            // Verify redesigned sync page controls render cleanly
-            ws.nav.SelectedIndex = 0;
-            ws.setupForm.VerifyUnifiedFirstHop((ok, label) => Require(ok, label));
-            ws.nav.SelectedIndex = 3;
-            host.UpdateLayout();
-            Require(ws.qrShareBtn.IsVisible && ws.exportBundleBtn.IsVisible && ws.syncPublishBtn.IsVisible, "sync page buttons visible");
-            Require(ws.syncPlainDirect.IsChecked == false, "sync plain direct defaults to opt-in false");
-            ws.gistUrlBox.Text = "https://gist.github.com/fixture/123";
-            Require(ws.syncPublishBtn.Content.ToString()!.Contains("更新并绑定"), "sync button updates label");
-        }
-        finally { host.Close(); }
     }
 }

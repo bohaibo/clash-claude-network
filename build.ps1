@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-param([switch]$NoRestore,[switch]$TestsOnly,[switch]$Live,[string]$ReleasePublicKey,[switch]$KeepWork)
+param([switch]$NoRestore,[switch]$TestsOnly,[switch]$Live,[string]$ReleasePublicKey,[switch]$KeepWork,[switch]$RequireCredentialCheck)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $local=Join-Path $PWD '.local'
@@ -56,9 +56,16 @@ if (!$NoRestore) {
 dotnet build NetworkManager.slnx -c Release --no-restore @buildOptions
 Confirm-BuildStep
 & .\tests\NativeChecks.ps1 | Tee-Object -FilePath (Join-Path $work 'native.log')
+& .\tests\bin\Release\net10.0-windows\win-x64\Checks.exe --credential-fixture | Tee-Object -FilePath (Join-Path $work 'credential.log')
+$credentialCode = $LASTEXITCODE
+if ($credentialCode -ne 0 -and $credentialCode -ne 77) { throw 'Credential regression failed' }
+if ($credentialCode -eq 77) { Write-Warning 'DPAPI unavailable. Credential integration remains unverified.' }
+function Confirm-CredentialCoverage {
+    if ($credentialCode -eq 77 -and $RequireCredentialCheck) { throw 'Required Windows DPAPI integration unavailable' }
+}
 & .\tests\bin\Release\net10.0-windows\win-x64\Checks.exe | Tee-Object -FilePath (Join-Path $work 'core.log')
 Confirm-BuildStep
-if ($TestsOnly) { Write-Output "Test evidence $work"; return }
+if ($TestsOnly) { Confirm-CredentialCoverage; Write-Output "Test evidence $work"; return }
 dotnet publish src/Desktop/Desktop.csproj -c Release --no-restore -o $pub @buildOptions
 Confirm-BuildStep
 $props=([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup
@@ -126,6 +133,15 @@ if (!$self.Passed -or $self.Live -isnot [bool] -or $self.Live -ne $Live.IsPresen
 if ($Live) {
     if ($self.ReleaseKeyHash -ne $keyHash) { throw 'Embedded key mismatch' }
     Invoke-PackageCheck '--installed-health'
+    # Modify only the extracted fixture, never the staged files or the release archive.
+    $sample=Join-Path $test 'LICENSE.txt'
+    try {
+        [IO.File]::AppendAllText($sample, 'offline-mismatch')
+        Invoke-PackageCheck '--installed-health' 1
+    } finally {
+        Copy-Item -LiteralPath (Join-Path $stage 'LICENSE.txt') -Destination $sample -Force
+    }
+    Invoke-PackageCheck '--installed-health'
 } else {
     Invoke-PackageCheck '--apply' 2
     Invoke-PackageCheck '--restore' 2
@@ -150,16 +166,22 @@ if ($Live) {
 $bundle=(Get-ChildItem $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR -Recurse -File | Measure-Object Length -Sum).Sum
 $payload=(Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum
 $stats=[ordered]@{
+    InstalledHealth=$(if ($Live) { 'passed, modified file rejected' } else { 'not applicable' })
+    CredentialCheck=$(if ($credentialCode -eq 0) { 'passed' } else { 'unavailable' })
     Live=$self.Live; ReleaseKeyHash=$self.ReleaseKeyHash; Version=$props.Version; ExeBytes=(Get-Item $file).Length; ZipBytes=(Get-Item $archive).Length
     PayloadBytes=$payload; NativeCacheBytes=$bundle; FirstCheckMs=$cold; RepeatCheckMs=$warm
     PackageFiles=$relative.Count; WindowCheck=$result.Passed; Build=$work
 }
 $stats | ConvertTo-Json | Set-Content (Join-Path $work 'report.json')
-Get-ChildItem -LiteralPath $release -File -Force | Remove-Item -Force
+Confirm-CredentialCoverage
+# Keep existing release bundles, signatures and user files when verifying a new build.
+if (Test-Path -LiteralPath (Join-Path $release "$base.zip.sig")) {
+    throw "Signed archive already exists. Retaining original release. Verified build is in $work"
+}
 Copy-Item -LiteralPath $archive -Destination $release
 "$((Get-FileHash $archive).Hash)  $base.zip" | Set-Content (Join-Path $release "$base.zip.sha256") -Encoding ascii
-Copy-Item -LiteralPath (Join-Path $test '.local/window.png') -Destination (Join-Path $release 'preview.png')
-Copy-Item -LiteralPath (Join-Path $work 'report.json') -Destination $release
+Copy-Item -LiteralPath (Join-Path $test '.local/window.png') -Destination (Join-Path $release "$base.preview.png")
+Copy-Item -LiteralPath (Join-Path $work 'report.json') -Destination (Join-Path $release "$base.report.json")
 if (!$KeepWork) {
     Remove-Item -LiteralPath $work -Recurse -Force
     Clear-DirectoryChildren (Join-Path $local 'tests')

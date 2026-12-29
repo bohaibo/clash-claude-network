@@ -20,6 +20,8 @@ internal sealed partial class LiveWorkspace
             {
                 setupExpandedByUser = true;
                 ApplySetupCardState(hasPlan);
+                _ = LoadSourcesAsync(false);
+                ExpandComparisonForConfig();
             }
             setupBody.BringIntoView();
         });
@@ -114,6 +116,7 @@ internal sealed partial class LiveWorkspace
             if (setupExpandedByUser)
             {
                 UiMotion.Reveal(setupBody, offsetY: 6, durationMs: 150, immediate: fixture);
+                _ = LoadSourcesAsync(false);
                 ExpandComparisonForConfig();
             }
         };
@@ -330,30 +333,24 @@ internal sealed partial class LiveWorkspace
         return (card, dot, value, detail);
     }
 
-    static List<string> CollectDriftItems(LocalState? state)
+    void RenderStatusTiles(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending, OverviewMeta meta, OverviewStatus overview)
     {
-        var list = new List<string>();
-        if (state == null || state.Stale) return list;
-        if (state.Facts.GetValueOrDefault(Topic.Node) == false) list.Add("固定节点偏移");
-        if (state.Facts.GetValueOrDefault(Topic.Service) == false) list.Add("Clash 服务未运行");
-        if (state.Facts.GetValueOrDefault(Topic.Tun) == false) list.Add("TUN 严格路由异常");
-        if (state.Facts.GetValueOrDefault(Topic.Routing) == false) list.Add("分流/IPv6 偏移");
-        if (state.Facts.GetValueOrDefault(Topic.Region) == false) list.Add("系统时区偏移");
-        if (state.Facts.GetValueOrDefault(Topic.WebRtc) == false) list.Add("WebRTC 策略缺失");
-        if (state.Facts.GetValueOrDefault(Topic.Geo) == false) list.Add("本机规则库缺失");
-        if (state.Facts.GetValueOrDefault(Topic.Baseline) == false) list.Add("首次恢复点缺失");
-        return list;
-    }
-
-    void RenderStatusTiles(LivePlan? plan, LocalState? state, LiveActions.PendingAction? pending, OverviewMeta meta, List<string> drifts, bool verified)
-    {
+        var drifts = overview.Changes;
+        bool verified = overview.FullPassed && !overview.Pending && !state!.Simulated;
         Brush ok = BrushOf("SuccessText", "#157042");
         Brush warn = BrushOf("WarningText", "#8A5A00");
         Brush bad = BrushOf("DangerText", "#B42318");
         Brush idle = BrushOf("InputBorder", "#D6D4CC");
 
         // 1. 当前节点
-        if (plan == null)
+        if (pending?.ReadFailure == true)
+        {
+            tileNode.Dot.Fill = warn;
+            tileNode.Value.Text = "待核实";
+            tileNode.Value.ToolTip = null;
+            tileNode.Detail.Text = "无法读取已保存的配置";
+        }
+        else if (plan == null)
         {
             tileNode.Dot.Fill = idle;
             tileNode.Value.Text = "尚未配置";
@@ -362,9 +359,10 @@ internal sealed partial class LiveWorkspace
         }
         else
         {
-            bool nodeDrifted = state?.Facts.GetValueOrDefault(Topic.Node) == false;
+            bool? nodeOk = state != null && Health.IsFresh(state, DateTimeOffset.UtcNow) ? state.Facts.GetValueOrDefault(Topic.Node) : null;
+            bool nodeDrifted = nodeOk == false;
             string nodeLabel = string.IsNullOrWhiteSpace(plan.Node) ? "已配置节点" : plan.Node;
-            tileNode.Dot.Fill = nodeDrifted ? bad : ok;
+            tileNode.Dot.Fill = nodeDrifted ? bad : nodeOk == true ? ok : warn;
             tileNode.Value.Text = nodeLabel;
             tileNode.Value.ToolTip = nodeLabel;
             tileNode.Detail.Text = nodeDrifted
@@ -376,7 +374,7 @@ internal sealed partial class LiveWorkspace
         if (pending != null)
         {
             tileDrift.Dot.Fill = bad;
-            tileDrift.Value.Text = "有未完成恢复";
+            tileDrift.Value.Text = pending.ReadFailure ? "状态待核实" : "有未完成恢复";
             tileDrift.Detail.Text = pending.Title;
         }
         else if (plan == null)
@@ -385,17 +383,17 @@ internal sealed partial class LiveWorkspace
             tileDrift.Value.Text = "等待首次配置";
             tileDrift.Detail.Text = "配置后每次打开自动对比状态";
         }
-        else if (drifts.Count > 0)
+        else if (drifts.Length > 0)
         {
             tileDrift.Dot.Fill = bad;
-            tileDrift.Value.Text = $"检测到 {drifts.Count} 项变化";
-            tileDrift.Detail.Text = string.Join(" · ", drifts.Take(2)) + (drifts.Count > 2 ? " 等" : "");
+            tileDrift.Value.Text = $"检测到 {drifts.Length} 项变化";
+            tileDrift.Detail.Text = string.Join(" · ", drifts.Take(2)) + (drifts.Length > 2 ? " 等" : "");
         }
-        else if (state == null || state.Stale)
+        else if (state == null || overview.Unknown.Length > 0)
         {
             tileDrift.Dot.Fill = warn;
             tileDrift.Value.Text = "状态待核实";
-            tileDrift.Detail.Text = "暂无法读取当前客户端配置";
+            tileDrift.Detail.Text = string.Join(" · ", overview.Unknown.Take(2));
         }
         else if (verified)
         {
@@ -411,9 +409,9 @@ internal sealed partial class LiveWorkspace
         }
         else
         {
-            tileDrift.Dot.Fill = ok;
-            tileDrift.Value.Text = "本机一致 · 待验收";
-            tileDrift.Detail.Text = "关键设置与配置一致，尚未运行验收";
+            tileDrift.Dot.Fill = overview.Failed ? bad : warn;
+            tileDrift.Value.Text = overview.Failed ? "本机一致 · 检查失败" : "本机一致 · 待验收";
+            tileDrift.Detail.Text = overview.AuditLabel;
         }
 
         // 3. 分流规则
@@ -446,46 +444,35 @@ internal sealed partial class LiveWorkspace
         }
 
         // 4. 上次网络验收
-        if (plan == null)
+        tileAudit.Value.ToolTip = null;
+        if (pending?.ReadFailure == true)
+        {
+            tileAudit.Dot.Fill = warn;
+            tileAudit.Value.Text = "状态待核实";
+            tileAudit.Detail.Text = pending.Title;
+        }
+        else if (plan == null)
         {
             tileAudit.Dot.Fill = idle;
             tileAudit.Value.Text = "尚未配置";
             tileAudit.Detail.Text = "完成配置后自动执行 7 阶段验收";
         }
-        else if (state?.Last is { } last)
+        else if (pending != null || state == null)
         {
-            bool fresh = !state.Stale && !last.Simulated && last.Revision == state.Revision && last.At >= state.AppliedAt;
-            var cov = last.Coverage();
-            if (!fresh)
-            {
-                tileAudit.Dot.Fill = warn;
-                tileAudit.Value.Text = "需重新验收";
-                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 早于当前配置变更";
-            }
-            else if (cov == Coverage.Connectivity)
-            {
-                tileAudit.Dot.Fill = warn;
-                tileAudit.Value.Text = "仅连通性检查";
-                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 未测故障保护";
-            }
-            else if (last.Passed(state.Revision, Audit.Version, false))
-            {
-                tileAudit.Dot.Fill = ok;
-                tileAudit.Value.Text = "完整验收通过";
-                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 匹配当前配置";
-            }
-            else
-            {
-                tileAudit.Dot.Fill = bad;
-                tileAudit.Value.Text = "验收未通过";
-                tileAudit.Detail.Text = $"{last.At.LocalDateTime:MM-dd HH:mm} · 点击查看失败阶段";
-            }
+            tileAudit.Dot.Fill = warn;
+            tileAudit.Value.Text = pending == null ? "状态待核实" : "待恢复";
+            tileAudit.Detail.Text = pending?.Title ?? "暂时无法读取验收记录";
         }
         else
         {
-            tileAudit.Dot.Fill = warn;
-            tileAudit.Value.Text = "尚未验收";
-            tileAudit.Detail.Text = "点击前往「网络与规则」运行验收";
+            tileAudit.Dot.Fill = overview.Failed ? bad : verified ? ok : warn;
+            tileAudit.Value.Text = overview.AuditLabel;
+            tileAudit.Value.ToolTip = overview.AuditLabel;
+            string prior = OverviewStatus.PreviousFull(state, DateTimeOffset.UtcNow);
+            tileAudit.Detail.Text = prior.Length > 0 ? prior : state.Last is { } last
+                ? $"{last.At.LocalDateTime:MM-dd HH:mm} · " + (overview.Failed ? "点击查看失败阶段" :
+                    overview.Quick ? "未测故障保护" : "点击查看详情")
+                : "点击前往「网络与规则」运行验收";
         }
     }
 
@@ -495,14 +482,13 @@ internal sealed partial class LiveWorkspace
         ApplySetupCardState(hasPlan);
         heroMeta.Children.Clear();
         heroActions.Children.Clear();
-        var drifts = CollectDriftItems(state);
-        bool verified = plan != null && pending == null && state?.Last != null && !state.Stale && !state.Simulated &&
-                        state.Last.At >= state.AppliedAt &&
-                        state.Last.Revision == state.Revision &&
-                        state.Last.Coverage() == Coverage.Full &&
-                        state.Last.Passed(state.Revision, Audit.Version, false);
-
-        RenderStatusTiles(plan, state, pending, meta, drifts, verified);
+        var overview = OverviewStatus.Read(state, DateTimeOffset.UtcNow);
+        var drifts = overview.Changes;
+        bool verified = overview.FullPassed && !state!.Simulated;
+        RenderStatusTiles(plan, state, pending, meta, overview);
+        if (plan != null && (pending != null || drifts.Length > 0 || overview.Unknown.Length > 0))
+            setupCardSubtitle.Text = "已保存配置。请核对当前状态后再进行变更。";
+        if (pending?.ReadFailure == true) setupCardSubtitle.Text = "请先检查配置记录后再刷新。";
 
         if (plan != null && pending != null)
         {
@@ -511,8 +497,9 @@ internal sealed partial class LiveWorkspace
         }
         if (pending != null)
         {
-            ApplyBadgeStyle(heroBadge, heroBadgeText, "需要恢复", "DangerSoft", "#FDECEA", "DangerBorder", "#F2C9C5", "DangerText", "#B42318");
-            heroTitle.Text = "请先处理未完成的恢复记录";
+            ApplyBadgeStyle(heroBadge, heroBadgeText, pending.ReadFailure ? "状态待核实" : "需要恢复", "DangerSoft", "#FDECEA", "DangerBorder", "#F2C9C5", "DangerText", "#B42318");
+            heroTitle.Text = pending.ReadFailure ? pending.Title : "请先处理未完成的恢复记录";
+            whatCard.Visibility = Visibility.Collapsed;
             heroDesc.Text = pending.Detail;
             stepperRow.Visibility = Visibility.Collapsed;
             moreOps.Visibility = plan != null ? Visibility.Visible : Visibility.Collapsed;
@@ -532,11 +519,23 @@ internal sealed partial class LiveWorkspace
         stepperRow.Visibility = Visibility.Collapsed;
         whatCard.Visibility = Visibility.Collapsed;
         moreOps.Visibility = Visibility.Visible;
-        if (drifts.Count > 0)
+        if (drifts.Length > 0)
         {
             ApplyBadgeStyle(heroBadge, heroBadgeText, "检测到配置偏移", "DangerSoft", "#FDECEA", "DangerBorder", "#F2C9C5", "DangerText", "#B42318");
             heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "当前环境与配置不一致" : $"当前节点：{plan.Node}";
-            heroDesc.Text = $"打开软件时检测到以下 {drifts.Count} 项与刚配置完时不同：{string.Join("、", drifts)}。建议前往「网络与规则」核对，或展开下方「更多配置操作」修复。";
+            heroDesc.Text = $"打开软件时检测到以下 {drifts.Length} 项与刚配置完时不同：{string.Join("、", drifts)}。建议前往「网络与规则」核对，或展开下方「更多配置操作」修复。";
+        }
+        else if (overview.Unknown.Length > 0)
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "状态待核实", "WarningBg", "#FCF2DE", "WarningBorder", "#ECD9B3", "WarningText", "#8A5A00");
+            heroTitle.Text = $"已配置节点：{plan.Node}";
+            heroDesc.Text = $"暂时无法确认{string.Join("、", overview.Unknown)}。请刷新后再核对。";
+        }
+        else if (overview.Failed)
+        {
+            ApplyBadgeStyle(heroBadge, heroBadgeText, "检查未通过", "DangerSoft", "#FDECEA", "DangerBorder", "#F2C9C5", "DangerText", "#B42318");
+            heroTitle.Text = overview.AuditLabel;
+            heroDesc.Text = "本机配置项正常，请到「网络与规则」查看失败阶段和验收详情。";
         }
         else if (verified)
         {
@@ -548,7 +547,7 @@ internal sealed partial class LiveWorkspace
         {
             ApplyBadgeStyle(heroBadge, heroBadgeText, "已配置 · 待验收", "WarningBg", "#FCF2DE", "WarningBorder", "#ECD9B3", "WarningText", "#8A5A00");
             heroTitle.Text = string.IsNullOrWhiteSpace(plan.Node) ? "已完成当前电脑配置" : $"当前节点：{plan.Node}";
-            heroDesc.Text = "当前配置已写入，但尚未检测到与当前配置匹配的完整验收记录。建议点击下方按钮执行一次验收。";
+            heroDesc.Text = overview.AuditLabel + "。请到「网络与规则」核对详情。";
         }
 
         if (!string.IsNullOrWhiteSpace(plan.Region)) heroMeta.Children.Add(Pill("出口地区 " + plan.Region, "#F0EFEA", "#18181B", "#D7D5CE"));
@@ -642,7 +641,7 @@ internal sealed partial class LiveWorkspace
         comparisonCard.ShowLoading();
         try
         {
-            var preview = await Task.Run(readStatePreview);
+            var preview = await previewReads.Start(() => Task.FromResult(readStatePreview())).WaitAsync(TimeSpan.FromSeconds(15));
             if (gen != previewLoadGen) return;
             latestStatePreview = preview;
             RefreshComparisonDisplay(isPostApply: false, isApplying: busy);
@@ -667,7 +666,7 @@ internal sealed partial class LiveWorkspace
             if (!comparisonCard.IsExpanded && !hasPlan)
                 comparisonCard.SetExpanded(true, animate: !fixture);
         }
-        else if (ready && nav.SelectedIndex == 0 && latestStatePreview == null && !fixture && !hasPlan)
+        else if (ready && nav.SelectedIndex == 0 && latestStatePreview == null && !busy && !fixture && !hasPlan)
         {
             _ = LoadStatePreviewAsync(autoExpand: true);
         }
@@ -703,14 +702,17 @@ internal sealed partial class LiveWorkspace
     async Task ApplyNowAsync()
     {
         if (fixture || busy || sourceRevision == null || !setupForm.Ready()) return;
+        ++previewLoadGen;
         SetBusy(true);
         StatePreview? beforeSnapshot = latestStatePreview;
+        if (beforeSnapshot != null && (beforeSnapshot.ReadAt > DateTimeOffset.UtcNow ||
+            DateTimeOffset.UtcNow - beforeSnapshot.ReadAt > TimeSpan.FromMinutes(5))) beforeSnapshot = null;
         try
         {
             var (id, choice) = setupForm.Read();
             if (beforeSnapshot == null)
             {
-                try { beforeSnapshot = await Task.Run(readStatePreview); latestStatePreview = beforeSnapshot; }
+                try { beforeSnapshot = await previewReads.Start(() => Task.FromResult(readStatePreview())).WaitAsync(TimeSpan.FromSeconds(15)); latestStatePreview = beforeSnapshot; }
                 catch { beforeSnapshot = StatePreview.Empty(); }
             }
             comparisonCard.Display(beforeSnapshot.Compare(choice, DateTimeOffset.UtcNow), isPostApply: false, isApplying: true);
@@ -728,12 +730,16 @@ internal sealed partial class LiveWorkspace
                 catch { AppDialog.Info(owner, "节点已应用，但导入来源记录或直连分组保存未完成。", "网络配置中心", DialogTone.Warning); }
                 try
                 {
-                    var afterSnapshot = await Task.Run(readStatePreview);
+                    var afterSnapshot = await Task.Run(readStatePreview).WaitAsync(TimeSpan.FromSeconds(15));
                     latestStatePreview = afterSnapshot;
                     comparisonCard.Display(beforeSnapshot.Compare(choice, DateTimeOffset.UtcNow, afterSnapshot), isPostApply: true);
                     if (!comparisonCard.IsExpanded) comparisonCard.SetExpanded(true, animate: !fixture);
                 }
-                catch { }
+                catch
+                {
+                    latestStatePreview = StatePreview.Empty();
+                    comparisonCard.Display(beforeSnapshot.Compare(choice, DateTimeOffset.UtcNow, latestStatePreview), isPostApply: true);
+                }
                 InvalidatePages();
                 setupForm.Reset();
                 setupExpandedByUser = false;
@@ -768,7 +774,6 @@ internal sealed partial class LiveWorkspace
         {
             int code = await LiveActions.Execute(index, "", "", _ => ConfirmDialog(confirmMessage), owner: owner, dock: dock);
             if (index is 4 or 5 && code != 3) InvalidatePages();
-            if (index is 6 or 7 && code != 3 && nav.SelectedIndex == 1) await acceptanceView.Refresh(true);
             AppDialog.Info(owner, LiveActions.Result(code), "网络配置中心", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
         catch (Exception error)
@@ -780,7 +785,6 @@ internal sealed partial class LiveWorkspace
         {
             SetBusy(false);
             await RefreshHomeAndPendingAsync();
-            if (nav.SelectedIndex == 1) await acceptanceView.Refresh(true);
         }
     }
 

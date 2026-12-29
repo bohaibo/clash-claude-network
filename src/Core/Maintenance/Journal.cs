@@ -15,6 +15,8 @@ public interface ISlots
     void Replace(string key, byte[]? expected, byte[]? value);
     void Verify(bool reload);
 }
+public sealed class AppRestoredException(Exception cause) : IOException("更新失败，已核对并恢复原程序文件", cause);
+
 public sealed class Journal(string root)
 {
     record Change(string Key, byte[]? Before, string? After, TaskBackup? Definition=null);
@@ -98,9 +100,10 @@ public sealed class Journal(string root)
             foreach (var c in plan.Changes) Need(Hash(target.Read(c.Key)) == c.After);
             Files.Save(Files.Child(path, "committed.json"), pointer, false);
         }
-        catch
+        catch (Exception error)
         {
-            Recover(kind, id, target);
+            bool restored = RecoverCore(kind, id, target);
+            if (kind == "app" && restored) throw new AppRestoredException(error);
             throw;
         }
         File.Delete(At(Marker(kind)));
@@ -132,7 +135,9 @@ public sealed class Journal(string root)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
-    public void Recover(string kind, Guid id, ISlots target)
+    public void Recover(string kind, Guid id, ISlots target) => RecoverCore(kind, id, target);
+
+    bool RecoverCore(string kind, Guid id, ISlots target)
     {
         Need(kind == "rules" || Pending("rules") == null);
         var marker = At(Marker(kind));
@@ -171,6 +176,7 @@ public sealed class Journal(string root)
             foreach (var c in plan.Changes) Need(Hash(target.Read(c.Key)) == Hash(c.Before));
         }
         File.Delete(marker);
+        return !committed;
     }
 }
 

@@ -40,6 +40,24 @@ internal sealed class AcceptanceView : StackPanel
         revision++; cache = null; warning.Text = "";
         state.Text = "正在核对操作…"; state.Foreground = Brushes.DarkGoldenrod;
     }
+    internal void ShowObservation(LocalState? next, bool hasPlan, bool pending)
+    {
+        revision++;
+        if (next == null)
+        {
+            cache = null;
+            coverage.Visibility = Visibility.Collapsed;
+            state.Text = pending ? "请先处理未完成的恢复记录" : hasPlan ? "读取失败，状态待核实" : "未配置";
+            state.Foreground = Brushes.DarkGoldenrod;
+            warning.Text = "";
+            return;
+        }
+        MainWindow.ShowAcceptance(next, state);
+        ShowCoverage(next.Last);
+        cache = next;
+        warning.Text = "";
+    }
+
     public Task Refresh(bool force = false)
     {
         if (flight is { IsCompleted: false }) { again |= force; return flight; }
@@ -59,10 +77,7 @@ internal sealed class AcceptanceView : StackPanel
                 var next = await read().WaitAsync(TimeSpan.FromSeconds(15));
                 if (stamp != revision) continue;
                 if (next.Stale || next.Loading) { warning.Text = "本次读取未完成，状态待核实。"; continue; }
-                MainWindow.ShowAcceptance(next, state);
-                ShowCoverage(next.Last);
-                cache = next;
-                warning.Text = "";
+                ShowObservation(next, next.HasPlan, next.Pending.Length > 0);
             }
             catch
             {

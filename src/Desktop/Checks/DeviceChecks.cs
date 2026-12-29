@@ -11,7 +11,7 @@ namespace NetworkManager;
 
 internal sealed partial class DeviceWindow
 {
-    sealed class Fixture : IGistApi
+    internal sealed class Fixture : IGistApi
     {
         public bool Fail;
         public List<string> Calls = [];
@@ -61,7 +61,9 @@ internal sealed partial class DeviceWindow
         var preview = new DeviceSource("one", Samples.Input(1), new GeoData([(2, "example.invalid")], ["12.0.0.0/24"]), false);
         var sync = new Sync(store.Root, new Remote(api), () => preview);
         PrivateGroup[] groups = [new("sample", "样例", true, [], ["sample.invalid"], [])];
-        var w = new DeviceWindow(owner, store, sync, () => groups);
+        const string pass = "offline test password";
+        var w = new DeviceWindow(owner, store, sync, () => groups,
+            requested => requested == page ? pass : throw new InvalidDataException());
         var saved = new List<string>(); var copied = new List<string>();
         w.save = (file, text) => { if (text.Length > 0) saved.Add(file); }; w.copy = copied.Add;
         bool accepted = false;
@@ -136,7 +138,6 @@ internal sealed partial class DeviceWindow
         await Press(Find(w.links, "复制 手动生成的 iPhone 订阅链接")); Check(70, copied.Last() == link.Raw(Ios).AbsoluteUri);
         await w.Refresh();
         Check(41, w.advanced.Children.OfType<PasswordBox>().Count() == 2);
-        const string pass = "offline test password";
         w.include.IsChecked = true; w.password.Password = w.repeat.Password = pass;
         await Press(w.publish);
         Check(44, w.password.Password == "" && w.repeat.Password == "");
@@ -144,7 +145,6 @@ internal sealed partial class DeviceWindow
         var encrypted = api.Writes.Last()["files"]![Private]!["content"]!.ToString();
         Check(42, PrivateSync.Open(encrypted, pass).Single().Id == "sample" && !api.Writes.Last().ToJsonString().Contains(pass));
         w.include.IsChecked = true; w.reuse.IsChecked = true;
-        w.Vault(page).Remember(pass, pass);
         await Press(w.publish);
         Check(47, api.Writes.Count == 3 && PrivateSync.Open(api.Writes.Last()["files"]![Private]!["content"]!.ToString(), pass).Single().Id == "sample");
         Check(48, !api.Writes.Last().ToJsonString().Contains(pass) && w.password.Password == "");

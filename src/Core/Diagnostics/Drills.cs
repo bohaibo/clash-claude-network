@@ -190,21 +190,50 @@ public sealed class DrillStore(string root, IDrillHost host)
         Recover(id, true, false);
         return true;
     }
-    internal static void RequireRetry(string folder)
+    static FileStream AcquireOwner(string folder, string name) =>
+        new(At(folder, name), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+    // A successful receipt without the final commit permits verification only.
+    internal static bool RequireRetry(string folder)
     {
         Need(Files.Exists(At(folder, "armed")) && Files.Exists(At(folder, "ready")) && !Files.Exists(At(folder, "done")));
-        var result = At(folder, "recovery.json");
-        if (Files.Exists(result))
-        {
-            Need(Files.Read(result)["success"]?.GetValue<bool>() == false);
-            return;
-        }
-        // The worker holds this per-drill file from before arming until it exits.
-        // Never infer interruption from a missing result or an unreadable owner.
-        using var worker = new FileStream(At(folder, "worker.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        using var watcher = new FileStream(At(folder, "watch.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        Need(Files.Exists(At(folder, "watching")) && !Files.Exists(result) && !Files.Exists(At(folder, "done")));
+        string result = At(folder, "recovery.json");
+        bool hasResult = Files.Exists(result);
+        if (hasResult && Files.Read(result)["success"]?.GetValue<bool>() == false) return false;
+        using var worker = AcquireOwner(folder, "worker.lock");
+        using var watcher = AcquireOwner(folder, "watch.lock");
+        Need(Files.Exists(At(folder, "watching")) && !Files.Exists(At(folder, "done")));
+        Need(hasResult == Files.Exists(result));
+        if (hasResult) Need(Files.Read(result)["success"]?.GetValue<bool>() == true);
+        return hasResult;
     }
+
+    void FinishInterruptedCommit(Guid id, string folder)
+    {
+        using var worker = AcquireOwner(folder, "worker.lock");
+        using var watcher = AcquireOwner(folder, "watch.lock");
+        using var exclusive = new FileStream(At(folder, "recovery.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Need(!Files.Exists(At(folder, "done")) && Files.Exists(At(folder, "watching")));
+        var record = Load(folder, id);
+        var original = File.ReadAllBytes(At(folder, "runtime.before"));
+        Validate(record, original);
+        var receipt = Files.Read(At(folder, "recovery.json"));
+        Need(receipt["success"]?.GetValue<bool>() == true &&
+            receipt["manual"]?.GetValue<bool>() is bool manual &&
+            receipt["automatic"]?.GetValue<bool>() is bool automatic && !(manual && automatic));
+        // 3.0.x recorded success only after readback and, for core restarts, DNS cleanup.
+        var after = host.Observe();
+        Need(Enabled(after) && after.Hash == record.Original.Hash && host.ActiveMatches(original));
+        if (record.Kind != Fault.Core) Need(after == record.Original);
+        if (receipt.ContainsKey("guard") || receipt.ContainsKey("observed"))
+            Need(receipt.Str("guard") == Digest(record) && receipt["observed"]?.Deserialize<Kernel>() == after);
+        Need(host.Watch(id) is WatchState.Failed or WatchState.Finished);
+        Validate(record, original);
+        Need(host.Observe() == after && JsonNode.DeepEquals(Files.Read(At(folder, "recovery.json")), receipt));
+        Mark(folder, "done");
+        RemoveBackup(folder);
+    }
+
     public void Retry(Guid id)
     {
         var journal = new Journal(root);
@@ -212,9 +241,10 @@ public sealed class DrillStore(string root, IDrillHost host)
         Need(journal.Pending("app") == null && !new[] { "reconfigure-active.json", "guard-active.json", "nested-firewall.json", "restore-pending.json", "pending-firewall.json" }
             .Any(name => Files.Exists(Files.Child(root, name))));
         var folder = Folder(id);
-        RequireRetry(folder);
+        bool verifyOnly = RequireRetry(folder);
         Need(host.Watch(id) is WatchState.Failed or WatchState.Finished, "看护状态未知或仍在运行");
-        Recover(id, false, true);
+        if (verifyOnly) FinishInterruptedCommit(id, folder);
+        else Recover(id, false, true);
     }
     void Recover(Guid id, bool automatic, bool manual)
     {
@@ -222,6 +252,8 @@ public sealed class DrillStore(string root, IDrillHost host)
         using var exclusive = new FileStream(At(folder, "recovery.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         Need(!Files.Exists(At(folder, "done")));
         var path = At(folder, "recovery.json");
+        // Never replay a successful restore if another owner finished while we waited.
+        if (Files.Exists(path)) Need(Files.Read(path)["success"]?.GetValue<bool>() == false);
         try
         {
             var record = Load(folder, id);
@@ -241,14 +273,19 @@ public sealed class DrillStore(string root, IDrillHost host)
             Need(record.Kind == Fault.Core ? host.DnsCacheCleared() : after == record.Original);
             host.ConfirmRestored(id);
             Need(host.Watch(id) == WatchState.Finished);
-            Files.Save(path, new { success = true, manual, automatic });
-            Mark(folder, "done");
+            Files.Save(path, new { success = true, manual, automatic, guard = Digest(record), observed = after });
         }
         catch
         {
             Files.Save(path, new { success = false, manual, automatic });
             throw;
         }
+        // Atomic commit point. Marker failure must not turn a verified success into a failed restore.
+        Mark(folder, "done");
+        RemoveBackup(folder);
+    }
+    static void RemoveBackup(string folder)
+    {
         try { AtomicReplacement.Retry(() => File.Delete(At(folder, "runtime.before"))); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }

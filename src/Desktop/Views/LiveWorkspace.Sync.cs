@@ -131,7 +131,11 @@ internal sealed partial class LiveWorkspace
         exportBundleBtn.Click += async (_, _) => await ExportShareBundleAsync();
         findGistBtn.Click += async (_, _) => await FindGistsAsync();
         foundGists.SelectionChanged += (_, _) => { if (foundGists.SelectedItem is string page) gistUrlBox.Text = page; };
-        gistUrlBox.TextChanged += (_, _) => syncPublishBtn.Content = gistUrlBox.Text.Trim().Length == 0 ? "一键创建并同步" : "一键更新并绑定";
+        gistUrlBox.TextChanged += (_, _) =>
+        {
+            syncPublishBtn.Content = gistUrlBox.Text.Trim().Length == 0 ? "一键创建并同步" : "一键更新并绑定";
+            syncPlainDirect.IsChecked = false;
+        };
         syncPublishBtn.Click += async (_, _) => await PublishGistOneStepAsync();
         syncAutoRules.Click += async (_, _) => await ToggleAutoSyncAsync();
         saveTokenBtn.Click += (_, _) => SaveGithubToken();
@@ -146,6 +150,8 @@ internal sealed partial class LiveWorkspace
 
     void SetSyncButtons(bool enabled)
     {
+        enabled &= syncLoaded && !busy && !syncLoading && activeOps == 0;
+        gistUrlBox.IsEnabled = foundGists.IsEnabled = syncPlainDirect.IsEnabled = syncAutoRules.IsEnabled = enabled;
         qrShareBtn.IsEnabled = enabled;
         exportAndroidBtn.IsEnabled = enabled;
         exportIosBtn.IsEnabled = enabled && syncSource?.Geo != null;
@@ -174,59 +180,78 @@ internal sealed partial class LiveWorkspace
         catch { }
     }
 
+    bool syncLoading;
+    void ApplySyncDestination(DeviceSource? source, NetworkManager.Core.Maintenance.Binding? binding)
+    {
+        var next = SyncDestination.Load(syncSource, syncBinding, source, binding, gistUrlBox.Text,
+            syncAutoRules.IsChecked == true, syncPlainDirect.IsChecked == true);
+        syncSource = source;
+        syncBinding = binding;
+        syncLoaded = source != null;
+        if (next.Reset)
+        {
+            foundGists.ItemsSource = null;
+            foundGists.Visibility = Visibility.Collapsed;
+            gistUrlBox.Text = next.Address;
+        }
+        syncAutoRules.IsChecked = next.Auto;
+        syncPlainDirect.IsChecked = next.Plain;
+        syncLinksRow.Children.Clear();
+        if (binding != null) RenderSyncLinks(new GistLink(binding.Page), binding.Platforms);
+    }
+
     async Task RefreshSyncAsync()
     {
-        if (fixture) return;
+        if (fixture && syncClient == null) return;
         int gen = ++syncGen;
+        syncLoading = true;
         SetSyncButtons(false);
         syncLinksRow.Children.Clear();
-        bundleNotice.Text = "";
-        gistNotice.Text = "";
+        bundleNotice.Text = gistNotice.Text = "";
         foundGists.Visibility = Visibility.Collapsed;
-        var authTask = Task.Run(() => (new TokenVault(data.Root).Exists, WindowsHost.HasGhCli()));
-        (Sync Client, DeviceSource Preview, NetworkManager.Core.Maintenance.Binding? Binding, bool GlobalSync)? loaded = null;
         try
         {
-            loaded = await Task.Run(() =>
+            var value = await Task.Run(() =>
             {
                 var client = syncClient ?? WindowsHost.Devices();
                 var preview = client.Preview();
-                if (!preview.Active) return ((Sync, DeviceSource, NetworkManager.Core.Maintenance.Binding?, bool)?)null;
-                var binding = client.Get(preview.Scope);
-                bool globalSync = Sync.IsEnabled(data.Root);
-                return (client, preview, binding, globalSync);
+                var binding = preview.Active ? client.Get(preview.Scope) : null;
+                if (binding != null) _ = new GistLink(binding.Page);
+                return (client, preview, binding, global: Sync.IsEnabled(data.Root));
             });
-        }
-        catch { loaded = null; }
-        var (hasToken, hasGh) = await authTask;
-        if (gen != syncGen) return;
-        ApplyAuthHint(hasToken, hasGh);
-        if (loaded is not { } value)
-        {
-            syncSource = null;
-            syncBinding = null;
+            if (gen != syncGen) return;
+            syncClient = value.client;
+            ApplySyncDestination(value.preview.Active ? value.preview : null, value.binding);
             syncNotice.Foreground = BrushOf("TextMuted", "#73726B");
-            syncNotice.Text = "完成「一键配置」后即可导出手机配置、配置包和同步 Gist。";
-            return;
-        }
-        syncClient = value.Client;
-        syncLoaded = true;
-        syncSource = value.Preview;
-        syncBinding = value.Binding;
-        SetSyncButtons(!busy);
-        syncNotice.Foreground = BrushOf("AccentText", "#18181B");
-        syncNotice.Text = value.Preview.Geo != null
-            ? "当前配置已就绪，可扫码导入手机、导出免密码配置包，或一步同步到 GitHub Gist。"
-            : "当前配置已就绪（缺少地理数据，仅支持 Android 导出与扫码）。";
-        if (syncBinding != null)
-        {
-            gistUrlBox.Text = syncBinding.Page;
-            syncAutoRules.IsChecked = syncBinding.Auto;
-            RenderSyncLinks(new GistLink(syncBinding.Page), syncBinding.Platforms);
-            if (syncBinding.Auto && !value.GlobalSync)
+            if (!value.preview.Active)
+            {
+                syncNotice.Text = "完成「一键配置」后即可导出手机配置、配置包和同步 Gist。";
+                return;
+            }
+            syncNotice.Foreground = BrushOf("AccentText", "#18181B");
+            syncNotice.Text = value.preview.Geo != null
+                ? "当前配置已就绪，可扫码导入手机、导出免密码配置包，或一步同步到 GitHub Gist。"
+                : "当前配置已就绪（缺少地理数据，仅支持 Android 导出与扫码）。";
+            if (value.binding?.Auto == true && !value.global)
             {
                 gistNotice.Foreground = BrushOf("WarningText", "#8A5A00");
-                gistNotice.Text = "提示：「网络与规则」中的全局自动同步当前已关闭，规则更新后暂不会自动同步手机订阅。";
+                gistNotice.Text = "全局自动同步已关闭，规则更新后暂不会自动同步手机订阅。";
+            }
+        }
+        catch
+        {
+            if (gen != syncGen) return;
+            ApplySyncDestination(null, null);
+            syncNotice.Foreground = BrushOf("WarningText", "#8A5A00");
+            syncNotice.Text = "无法确认当前配置或绑定，已清空同步目标。请检查配置和恢复记录后刷新。";
+        }
+        finally
+        {
+            if (gen == syncGen)
+            {
+                syncLoading = false;
+                SetSyncButtons(syncSource != null);
+                _ = RefreshAuthHintAsync();
             }
         }
     }
@@ -421,6 +446,13 @@ internal sealed partial class LiveWorkspace
             string rawUrl = gistUrlBox.Text.Trim();
             GistLink? link = rawUrl.Length == 0 ? null : GistLink.Manual(rawUrl);
             var preview = syncSource;
+            int generation = syncGen;
+            string bindingRevision = Sync.BindingRevision(syncBinding);
+            bool auto = syncAutoRules.IsChecked == true;
+            bool includePlainDirect = syncPlainDirect.IsChecked == true;
+            bool Unchanged() => generation == syncGen && ReferenceEquals(syncSource, preview) &&
+                gistUrlBox.Text.Trim() == rawUrl && syncAutoRules.IsChecked == auto &&
+                syncPlainDirect.IsChecked == includePlainDirect && Sync.BindingRevision(syncBinding) == bindingRevision;
             var files = new List<string> { GistLink.Android };
             string? iosWarning = null;
             if (preview.Geo != null)
@@ -436,7 +468,7 @@ internal sealed partial class LiveWorkspace
                 catch (InvalidDataException) { }
             }
 
-            bool includePlainDirect = syncPlainDirect.IsChecked == true;
+            var groups = includePlainDirect ? await Task.Run(() => bypass.Load().Groups) : null;
             bool hasEncryptedPrivate = false;
             if (link != null && includePlainDirect)
             {
@@ -451,7 +483,9 @@ internal sealed partial class LiveWorkspace
 
             var fileLines = files.Select(f => "• " + f).ToList();
             if (includePlainDirect) fileLines.Add($"• {GistLink.Direct}（明文临时直连分组）");
-            string warnMsg = $"{(link == null ? "即将新建私有（Secret）Gist" : "即将更新已有 Gist")} 并上传以下文件：\n{string.Join("\n", fileLines)}\n\n" +
+            if (!Unchanged()) throw new InvalidDataException("同步目标已变化，请重新确认。");
+            string warnMsg = SyncDestination.Summary(preview, link, auto) +
+                $"\n上传文件：\n{string.Join("\n", fileLines)}\n\n" +
                 "安全提示：Secret Gist 链接本身无身份验证，任何拿到链接的人都可读取其中的明文代理凭据" +
                 (includePlainDirect ? "以及明文临时直连分组" : "") + "。";
             if (hasEncryptedPrivate)
@@ -468,15 +502,12 @@ internal sealed partial class LiveWorkspace
             }
 
             gistNotice.Text = "正在同步到 GitHub Gist…";
-            PrivateUpload? upload = null;
-            if (includePlainDirect)
-            {
-                var groups = await Task.Run(() => bypass.Load().Groups);
-                upload = await Task.Run(() => new PrivateUpload(groups, () => bypass.Load().Groups));
-            }
-            bool auto = syncAutoRules.IsChecked == true;
-            var result = await Task.Run(() => syncClient.Publish(preview, files.ToArray(), link, true, upload, autoSync: auto));
+            PrivateUpload? upload = groups == null ? null : await Task.Run(() => new PrivateUpload(groups, () => bypass.Load().Groups));
+            if (!Unchanged()) throw new InvalidDataException("配置或绑定已变化，请刷新后重新确认。");
+            var result = await Task.Run(() => syncClient.Publish(preview, files.ToArray(), link, true, upload,
+                autoSync: auto, expectedBindingRevision: bindingRevision));
             syncBinding = result;
+            syncPlainDirect.IsChecked = false;
             gistUrlBox.Text = result.Page;
             RenderSyncLinks(new GistLink(result.Page), result.Platforms);
 
@@ -520,6 +551,7 @@ internal sealed partial class LiveWorkspace
     async Task ToggleAutoSyncAsync()
     {
         if (fixture || busy || activeOps > 0 || syncBinding == null || syncClient == null || syncSource == null) return;
+        if (gistUrlBox.Text.Trim() != syncBinding.Page) return; // A new destination is confirmed at publish.
         bool nextAuto = syncAutoRules.IsChecked == true;
         syncAutoRules.IsEnabled = false;
         BeginOp();
@@ -577,14 +609,32 @@ internal sealed partial class LiveWorkspace
             gistNotice.Foreground = BrushOf("AccentText", "#18181B");
             gistNotice.Text = "已加密保存 GitHub Token 到本机。";
         }
-        catch { gistNotice.Foreground = BrushOf("DangerText", "#B42318"); gistNotice.Text = "Token 格式无效，请粘贴完整的 GitHub Personal Access Token。"; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            gistNotice.Foreground = BrushOf("DangerText", "#B42318");
+            gistNotice.Text = CredentialError(ex);
+        }
     }
+
+    static string CredentialError(Exception error) => error switch
+    {
+        CryptographicException or PlatformNotSupportedException => "Windows 用户加密不可用，未保存凭据。请检查当前用户的加密环境。",
+        InvalidDataException { Message: "Token 格式无效" } => "Token 格式无效，请粘贴完整的 GitHub Personal Access Token。",
+        IOException or UnauthorizedAccessException => "无法写入本机凭据文件，请检查目录权限、空间和文件占用。",
+        _ => "无法保存本机凭据，请检查本地存储和用户权限。"
+    };
 
     void ClearGithubToken()
     {
         if (fixture) return;
         tokenBox.Clear();
-        new TokenVault(data.Root).Forget();
+        try { new TokenVault(data.Root).Forget(); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            gistNotice.Foreground = BrushOf("DangerText", "#B42318");
+            gistNotice.Text = "无法清除本机凭据文件，请检查目录权限和文件占用。";
+            return;
+        }
         _ = RefreshAuthHintAsync();
         gistNotice.Foreground = BrushOf("TextMuted", "#73726B");
         gistNotice.Text = "已清除本机保存的 GitHub Token。";

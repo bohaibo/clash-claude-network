@@ -29,6 +29,7 @@ internal sealed partial class DeviceWindow : Window
     DeviceSource? source;
     Binding? binding;
     Func<string, bool> confirm;
+    readonly Func<string, string> readPassword;
     Action<string> copy = Clipboard.SetText;
     Action<string, string> save;
     public static void Open(Window owner, LocalStore store)
@@ -38,9 +39,10 @@ internal sealed partial class DeviceWindow : Window
         window.Loaded += async (_, _) => await window.Run(window.Refresh);
         window.ShowDialog();
     }
-    DeviceWindow(Window owner, LocalStore store, Sync sync, Func<PrivateGroup[]> groups)
+    DeviceWindow(Window owner, LocalStore store, Sync sync, Func<PrivateGroup[]> groups, Func<string, string>? readPassword = null)
     {
         Owner = owner; this.sync = sync; this.store = store; this.groups = groups;
+        this.readPassword = readPassword ?? (page => Vault(page).Recall());
         AppBrand.ApplyWindowChrome(this);
         Title = "多设备同步与导出";
         Width = 540; Height = Math.Min(720, SystemParameters.WorkArea.Height * .9);
@@ -217,6 +219,7 @@ internal sealed partial class DeviceWindow : Window
         try
         {
             var preview = source!;
+            var expected = binding;
             var link = address.Text.Trim().Length == 0 ? null : new GistLink(address.Text.Trim());
             var files = new List<string> { Android };
             if (preview.Geo != null)
@@ -228,17 +231,19 @@ internal sealed partial class DeviceWindow : Window
             downloads.Clear(); foreach (string file in files) downloads[file] = id;
             ShowDownloads();
             var selected = include.IsChecked == true ? groups() : null;
-            string destination = link?.Page ?? "新建 Secret Gist";
+            bool auto = expected is { Auto: true } && expected.Page == link?.Page && files.All(expected.Platforms.Contains);
+            string destination = SyncDestination.Summary(preview, link, auto);
             if (!confirm($"{destination}\n上传 {string.Join("、", files)}，包含节点凭据。知道链接的人可以读取。" +
                 (selected == null ? "" : $"\n另上传 {selected.Length} 个加密直连分组。"))) return;
             var secret = password.Password; var again = repeat.Password;
             if (selected != null && reuse.IsChecked == true)
             {
                 if (link == null || link.Page != binding?.Page) throw new InvalidDataException();
-                secret = again = Vault(link.Page).Recall();
+                secret = again = readPassword(link.Page);
             }
             PrivateUpload? extra = selected == null ? null : await Task.Run(() => new PrivateUpload(selected, groups, secret, again));
-            var result = await Task.Run(() => sync.Publish(preview, files.ToArray(), link, true, extra));
+            var result = await Task.Run(() => sync.Publish(preview, files.ToArray(), link, true, extra,
+                expectedBindingRevision: Sync.BindingRevision(expected)));
             Bound(result);
             notice.Text = link == null ? "已创建 Secret Gist。" : "已更新 Secret Gist。";
             if (extra != null && remember.IsChecked == true)

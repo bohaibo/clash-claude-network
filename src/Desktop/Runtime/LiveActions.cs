@@ -23,7 +23,7 @@ internal static class LiveActions
         12 => "按本机时间 HH:mm 定时更新规则",
         _ => "此操作无需额外参数"
     };
-    internal sealed record PendingAction(int Index, string Target, string Title, string Detail);
+    internal sealed record PendingAction(int Index, string Target, string Title, string Detail, bool ReadFailure = false);
     internal static PendingAction? InspectPending(string root)
     {
         try
@@ -53,7 +53,14 @@ internal static class LiveActions
             }
             var drill = FindPendingDrill(root);
             if (drill != Guid.Empty)
+            {
+                string dir = Path.Combine(root, "tun-drills", drill.ToString("N"));
+                string receipt = Path.Combine(dir, "recovery.json");
+                if (File.Exists(receipt) && File.Exists(Path.Combine(dir, "armed")) &&
+                    System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(receipt))?["success"]?.GetValue<bool>() == true)
+                    return new(11, drill.ToString("N"), "网络演练待核实", "已有恢复成功记录，但缺少完成标记。继续时仅核对备份、看护和运行状态，核对通过后补记完成。");
                 return new(11, drill.ToString("N"), "上次网络演练待恢复", "检测到未完成恢复的故障演练记录，请先恢复本机网络状态。");
+            }
             bool unresolvedGuard = File.Exists(Path.Combine(root, "guard-active.json")) ||
                                    File.Exists(Path.Combine(root, "reconfigure-active.json")) ||
                                    File.Exists(Path.Combine(root, "nested-firewall.json"));

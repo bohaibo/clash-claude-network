@@ -46,6 +46,7 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
         set => SetEnabled(root, value);
     }
     public Binding? Get(string scope) => Files.Exists(FileFor(scope)) ? Files.Read(FileFor(scope)).Deserialize<Binding>() : null;
+    public static string BindingRevision(Binding? value) => Digest(value);
     public DeviceSource Preview() => current();
     public Task<GistLink[]> Find(CancellationToken stop) => remote.Find(stop);
     public void Manage(DeviceSource preview, Binding expected, bool? enable)
@@ -86,7 +87,8 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
             files.All(f => f is Android or Ios));
     }
     public async Task<Binding> Publish(DeviceSource preview, string[] platforms, GistLink? link, bool confirmed,
-        PrivateUpload? upload = null, CancellationToken stop = default, bool? autoSync = null)
+        PrivateUpload? upload = null, CancellationToken stop = default, bool? autoSync = null,
+        string? expectedBindingRevision = null)
     {
         using var lease = new Journal(root).Enter();
         new Journal(root).Available();
@@ -94,6 +96,10 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
         string revision = Digest(preview);
         Need(confirmed && Digest(current()) == revision);
         var old = Get(preview.Scope);
+        void CheckBinding(Binding? binding) =>
+            Need(expectedBindingRevision == null || BindingRevision(binding) == expectedBindingRevision,
+                "本机绑定已变化，请刷新后重新确认同步目标。");
+        CheckBinding(old);
         bool same = old != null && old.Page == link?.Page;
         var alias = (link == null ? null : await remote.Inspect(link, platforms.Contains(Ios), stop)) ??
             (same ? old!.Alias : Guid.NewGuid().ToString("N")[..12]);
@@ -101,6 +107,7 @@ public sealed partial class Sync(string root, Remote remote, Func<DeviceSource> 
         foreach (var platform in platforms) files[platform] = new JsonObject { ["content"] = Render(preview, platform, alias) };
         if (upload != null) files[upload.FileName] = new JsonObject { ["content"] = upload.Checked() };
         Need(revision == Digest(current()));
+        CheckBinding(Get(preview.Scope));
         var result = await remote.Send(link, files, stop);
         bool enableAuto = autoSync ?? (same && old!.Auto && platforms.All(old.Platforms.Contains));
         var binding = new Binding(result.Page, alias, platforms, enableAuto,

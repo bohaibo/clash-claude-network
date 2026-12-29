@@ -88,24 +88,15 @@ public partial class MainWindow
     }
     internal static void ShowAcceptance(LocalState state, params TextBlock[] labels)
     {
-        var history = Health.Summarize(state, DateTimeOffset.UtcNow).FirstOrDefault(r => r.Topic == Topic.History);
-        bool pending = state.Pending.Length != 0;
-        bool ok = history?.Priority == Priority.Historical && !pending;
-        string message = pending ? (state.Pending.Contains(Topic.Drill) ? "TUN 演练待恢复" : "操作待恢复") :
-            !state.Configured ? "未配置" :
-            state.Last == null ? "本次配置未验收" :
-            state.Last.At < state.AppliedAt ? "本次配置未验收，历史记录早于本次配置" :
-            state.Last.Revision != state.Revision ? "本次配置未验收，配置或规则已变化" :
-            state.Last.Version != Audit.Version ? "旧版记录，范围待核对" :
-            history?.Priority == Priority.Bad ? "验收未通过" :
-            history?.Priority == Priority.Warning ? "上次完整验收超过 24 小时" :
-            ok ? "完整网络验收通过" :
-            state.Last.Coverage() == Coverage.Connectivity && state.Last.Passed(state.Revision, Audit.Version, state.Simulated) ?
-                "连通性检查通过，不代表完整网络验收" : "网络未验收，证据不完整或待核实";
+        var now = DateTimeOffset.UtcNow;
+        var overview = OverviewStatus.Read(state, now);
+        var message = overview.AuditLabel;
+        string previous = OverviewStatus.PreviousFull(state, now);
+        if (previous.Length != 0) message += "\n" + previous;
         foreach (var label in labels)
         {
             label.Text = (state.Simulated ? "样例 · " : "") + message;
-            label.Foreground = ok ? System.Windows.Media.Brushes.DarkGreen : pending ? System.Windows.Media.Brushes.DarkRed : System.Windows.Media.Brushes.DarkGoldenrod;
+            label.Foreground = overview.FullPassed ? System.Windows.Media.Brushes.DarkGreen : overview.Pending || overview.Failed ? System.Windows.Media.Brushes.DarkRed : System.Windows.Media.Brushes.DarkGoldenrod;
         }
     }
     void ShowLatest()

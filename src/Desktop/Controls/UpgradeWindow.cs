@@ -265,13 +265,13 @@ internal sealed class UpgradeWindow : Window
         progressBar.IsIndeterminate = false;
         progressBar.Foreground = DangerBar;
         titleText.Text = "更新未完成";
-        subtitleText.Text = "原程序文件已受保护，可重新打开原版本。";
+        subtitleText.Text = "请根据下方检查结果处理。";
         stageCaption.Text = "未能完成更新";
         stageCaption.Foreground = DangerFg;
         errorText.Text = message;
         errorBanner.Visibility = Visibility.Visible;
         RenderSteps(currentStepIndex, failed: true, allDone: false);
-        primaryBtn.Content = "重新打开原版本";
+        primaryBtn.Content = "重新打开程序";
         closeBtn.Content = "关闭";
         footerBar.Visibility = Visibility.Visible;
     }

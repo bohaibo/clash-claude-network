@@ -540,6 +540,16 @@ internal static class IntegrationChecks
             var logsDir = Directory.CreateDirectory(Path.Combine(store.Root, "v1-1167-logs")).FullName;
             var pidFile = Path.Combine(logsDir, "grandchild.pid");
             var psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            System.Diagnostics.ProcessStartInfo SummaryChild(string code) => new(psExe)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                WorkingDirectory = logsDir, ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", code }
+            };
+            var inventorySample = await WindowsHost.ReadSummaryOutput(SummaryChild("Write-Output '0|1|1'"), TimeSpan.FromSeconds(6));
+            Test(inventorySample?.Trim() == "0|1|1", "3.1 inventory reads output to EOF");
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            var delayed = await WindowsHost.ReadSummaryOutput(SummaryChild("Start-Sleep -Seconds 8"), TimeSpan.FromMilliseconds(450));
+            Test(delayed == null && elapsed.Elapsed < TimeSpan.FromSeconds(4), "3.1 inventory timeout includes blocked stdout");
             var escapedPid = pidFile.Replace("'", "''");
             var script =
                 "[Console]::Out.WriteLine('fixture-output'); [Console]::Out.Flush(); " +

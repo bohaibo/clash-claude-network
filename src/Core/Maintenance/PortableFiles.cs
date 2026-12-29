@@ -32,28 +32,42 @@ public sealed class PortableFiles : ISlots
         string path = Locate(key);
         return Files.Exists(path) ? File.ReadAllBytes(path) : null;
     }
+    // The install worker already holds the journal lease when it asks the new executable
+    // to check itself. This read-only path must never acquire a second lease.
+    public void VerifyManifest() => VerifyContents(null);
+
+    void VerifyContents(System.IO.Compression.ZipArchive? zip)
+    {
+        var path = Locate("SHA256SUMS.txt");
+        Need(new FileInfo(path).Length is > 0 and <= 16384);
+        var manifest = File.ReadAllBytes(path);
+        var lines = Files.Text(manifest).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => s.TrimEnd('\r')).ToArray();
+        Need(lines.Length == Software.Required.Length);
+        long total = manifest.Length;
+        foreach (var key in Software.Required)
+        {
+            using var file = File.OpenRead(Locate(key));
+            Need(file.Length is > 0 and <= 128_000_000 && (total += file.Length) <= 180_000_000);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file));
+            Need(lines.Contains(hash + "  " + key));
+            if (zip == null) continue;
+            file.Position = 0;
+            using var output = zip.CreateEntry(key).Open();
+            file.CopyTo(output);
+        }
+        if (zip == null) return;
+        using var sums = zip.CreateEntry("SHA256SUMS.txt").Open();
+        sums.Write(manifest);
+    }
     public byte[] Package()
     {
         var journal = new Journal(Files.Child(home, ".local"));
         using var lease = journal.Enter();
         journal.Available();
         Need(idle());
-        var manifest = Read("SHA256SUMS.txt") ?? throw new InvalidDataException();
-        var lines = Files.Text(manifest).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => s.TrimEnd('\r')).ToArray();
-        Need(lines.Length == Software.Required.Length);
         using var bytes = new MemoryStream();
         using (var zip = new System.IO.Compression.ZipArchive(bytes, System.IO.Compression.ZipArchiveMode.Create, true))
-        {
-            foreach (var key in Software.Required)
-            {
-                var raw = Read(key) ?? throw new InvalidDataException();
-                Need(lines.Contains(Files.Hash(raw).ToUpperInvariant() + "  " + key));
-                using var output = zip.CreateEntry(key).Open();
-                output.Write(raw);
-            }
-            using var sums = zip.CreateEntry("SHA256SUMS.txt").Open();
-            sums.Write(manifest);
-        }
+            VerifyContents(zip);
         return bytes.ToArray();
     }
     public void Replace(string key, byte[]? expected, byte[]? value)

@@ -10,9 +10,10 @@ $resolved = (Resolve-Path -LiteralPath $ScriptPath -ErrorAction Stop).Path
 $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 if (!$isElevated -and !$ForceRestricted) {
-    & $resolved @ScriptArgs
-    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    exit 0
+    # Array splatting a script directly binds '-Live' etc. as positional strings.
+    # Pass the argument vector to pwsh -File just like the restricted branch.
+    & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File $resolved @ScriptArgs
+    exit $LASTEXITCODE
 }
 
 function Format-WindowsArg([string]$Value) {

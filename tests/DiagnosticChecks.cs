@@ -25,7 +25,39 @@ static partial class AuditChecks
         var rows = Health.Summarize(state, now);
         Check(rows.Take(2).All(r => r.Priority == Priority.Blocked) && rows[2].Topic == Topic.Node, "P01 recovery first");
         Check(rows.Single(r => r.Topic == Topic.History).Priority == Priority.Unknown, "V1-0322 pending recovery supersedes history");
+        Check(OverviewStatus.Read(state, now) is { Pending: true, FullPassed: false }, "P03 pending dominates full history");
         state = state with { Pending = [] };
+        {
+            var id = Guid.NewGuid();
+            var failed = run with { Id = id, Failed = Stage.Connectivity,
+                Reports = [new(id, Stage.Connectivity, run.Revision, run.Version, false, null, null, [])] };
+            var quick = state with { Last = failed, LastFull = run };
+            var status = OverviewStatus.Read(quick, now);
+            Check(status is { Quick: true, Failed: true, FullPassed: false } && status.AuditLabel.Contains("未通过"),
+                "P03 quick check failure cannot be masked by coverage or history");
+            Check(status.Unknown.Any(t => t.Contains("TUN")) && status.Changes.Contains("固定节点偏移"), "P03 unknown TUN and changed node");
+            Check(OverviewStatus.Read(null, now).Unknown.Length > 0 &&
+                OverviewStatus.Read(state with { Stale = true }, now).Unknown.Length == 8, "P03 stale and failed observations");
+            Check(OverviewStatus.Read(state, now).FullPassed &&
+                !OverviewStatus.Read(state with { Revision = "changed" }, now).FullPassed &&
+                !OverviewStatus.Read(state with { ReadAt = now.AddDays(2) }, now.AddDays(2)).FullPassed, "P03 full history lifetime");
+            Check(OverviewStatus.PreviousFull(quick, now).Contains("历史通过") &&
+                OverviewStatus.PreviousFull(quick with { Revision = "changed" }, now).Contains("早于"), "P03 full evidence shown as history only");
+            var historyDir = New();
+            var history = new Evidence(historyDir);
+            foreach (var audit in new[] { run, failed })
+            {
+                history.Start(audit.Id, audit.Simulated);
+                foreach (var report in audit.Reports) history.Add(report);
+                history.Finish(audit);
+                if (audit.Id == run.Id)
+                {
+                    Check(history.LatestFull()?.Id == run.Id, "P03 full check produces its own evidence pointer");
+                    File.Delete(Path.Combine(historyDir, "verification-full.json")); // emulate the single 3.0.x pointer
+                }
+            }
+            Check(history.Latest().Id == failed.Id && history.LatestFull()?.Id == run.Id, "P03 quick check retains verified full evidence");
+        }
         Check(Health.Summarize(state, now).Single(r => r.Topic == Topic.History).Priority == Priority.Historical, "P02 historical");
         Check(Health.Summarize(state with { ReadAt = now.AddDays(2) }, now.AddDays(2)).Single(r => r.Topic == Topic.History).Priority == Priority.Warning, "P01 older than 24h");
         Check(Health.Summarize(state with { Stale = true }, now).Single(r => r.Topic == Topic.History).Priority == Priority.Unknown, "V1-0330 stale collector cannot claim success");

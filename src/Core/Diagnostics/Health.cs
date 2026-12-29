@@ -67,7 +67,7 @@ public record Finding(Topic Topic, Priority Priority)
 }
 public record LocalState(bool Configured, bool HasPlan, DateTimeOffset ReadAt, DateTimeOffset? AppliedAt,
     string Revision, bool Simulated, Topic[] Pending, Dictionary<Topic, bool?> Facts, AuditRun? Last,
-    bool Loading = false, bool Stale = false, bool? LastJob = null, bool UpdateWarning = false)
+    bool Loading = false, bool Stale = false, bool? LastJob = null, bool UpdateWarning = false, AuditRun? LastFull = null)
 {
     public override string ToString() => "[local observations]";
 }
@@ -105,7 +105,7 @@ public static class Health
         facts[Topic.Routing] = generator && new[] { "mode", "find-process-mode", "rules", "rule-providers", "proxy-groups", "proxies", "ipv6" }.All(Equal);
         return facts;
     }
-    static bool IsFresh(LocalState state, DateTimeOffset now) =>
+    public static bool IsFresh(LocalState state, DateTimeOffset now) =>
         !state.Loading && !state.Stale && state.ReadAt <= now && (now - state.ReadAt).TotalSeconds < 30;
     static AuditRun? CurrentRun(LocalState state, DateTimeOffset now) =>
         IsFresh(state, now) && state.Pending.Length == 0 && state.Last is { } run &&

@@ -131,7 +131,11 @@ internal sealed class StateComparisonCard : Border
         root.Children.Add(body);
         Child = root;
 
-        toggleBtn.Click += (_, _) => SetExpanded(!expanded, animate: true);
+        toggleBtn.Click += (_, _) =>
+        {
+            SetExpanded(!expanded, animate: true);
+            if (expanded && currentReport == null) RefreshRequested?.Invoke();
+        };
         refreshBtn.Click += (_, _) => RefreshRequested?.Invoke();
     }
 

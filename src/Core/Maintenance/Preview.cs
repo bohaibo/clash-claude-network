@@ -153,7 +153,7 @@ public static class Preview
             var slots = new Memory { Reject = scenario == 2 };
             try { app.Install(dir, "v3.1.0", zip, signature, key.ExportSubjectPublicKeyInfo(), slots); }
             catch (InvalidDataException) when (slots.State.Count == 0 && scenario == 1 && slots.Reloads == 0) { return "签名异常，已阻止写入。"; }
-            catch (InvalidDataException) when (slots.State.Count == 0 && scenario == 2 && slots.Reloads == 2) { return "模拟自检失败，已恢复升级前的样例。"; }
+            catch (AppRestoredException) when (slots.State.Count == 0 && scenario == 2 && slots.Reloads == 2) { return "模拟自检失败，已恢复升级前的样例。"; }
             Need(scenario == 0 && slots.State.Count == Software.Required.Length + 1);
             return "测试签名与逐文件摘要通过，模拟升级成功。未替换本机程序。";
         }

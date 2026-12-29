@@ -103,7 +103,14 @@ public static class WindowsHost
         var applied = DateTimeOffset.ParseExact(plan.Str("configured_at"), "O", System.Globalization.CultureInfo.InvariantCulture);
         var clientRoot = WindowsClient.DefaultRoot;
         var revision = WindowsAudit.CurrentRevision(root, clientRoot);
-        var last = Files.Exists(Files.Child(root, "verification.json")) ? new Evidence(root).Latest() : null;
+        var evidence = new Evidence(root);
+        var last = Files.Exists(Files.Child(root, "verification.json")) ? evidence.Latest() : null;
+        AuditRun? lastFull = null;
+        if (last?.Coverage() == Coverage.Connectivity)
+        {
+            try { lastFull = evidence.LatestFull(); }
+            catch (Exception e) when (e is not OutOfMemoryException) { /* Discard unverified historical evidence. */ }
+        }
         var facts = new Dictionary<Topic, bool?>();
         static bool? TryFact(Func<bool?> read) { try { return read(); } catch { return null; } }
         facts[Topic.Baseline] = TryFact(() => new SnapshotVault(new LocalStore(AppContext.BaseDirectory), OwnerOf(clientRoot)).Default() != null);
@@ -138,7 +145,7 @@ public static class WindowsHost
             }
         }
         catch { }
-        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], facts, last, UpdateWarning: reviewPending);
+        return new(true, true, DateTimeOffset.UtcNow, applied, revision, false, [], facts, last, UpdateWarning: reviewPending, LastFull: lastFull);
     }
     public static void RecordImport(string uid, GistLink link)
     {
@@ -227,6 +234,26 @@ public static class WindowsHost
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
+    // Deadline covers both process lifetime and EOF, including a child holding the pipe open.
+    internal static async Task<string?> ReadSummaryOutput(System.Diagnostics.ProcessStartInfo info, TimeSpan timeout)
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+        using var child = System.Diagnostics.Process.Start(info) ?? throw new IOException();
+        var token = deadline.Token;
+        try
+        {
+            var output = child.StandardOutput.ReadToEndAsync(token);
+            await Task.WhenAll(output, child.WaitForExitAsync(token)).WaitAsync(token).ConfigureAwait(false);
+            return child.ExitCode == 0 ? await output.ConfigureAwait(false) : null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        finally
+        {
+            try { if (!child.HasExited) child.Kill(true); }
+            catch (InvalidOperationException) { /* already exited */ }
+        }
+    }
+
     static (int? Enabled, int? Total, bool? FirewallBlock) ReadAdapterAndFirewallSummary()
     {
         Need(HostProtocol.Live);
@@ -258,9 +285,8 @@ public static class WindowsHost
                 ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", script }
             };
             info.Environment["PSModulePath"] = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules");
-            using var child = System.Diagnostics.Process.Start(info)!;
-            var text = child.StandardOutput.ReadToEnd();
-            if (!child.WaitForExit(5000)) { child.Kill(true); return (null, null, null); }
+            var text = ReadSummaryOutput(info, TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (text == null) return (null, null, null);
             var parts = text.Trim().Split('|');
             if (parts.Length != 3) return (null, null, null);
             int? enabled = int.TryParse(parts[0], out var e) && e >= 0 ? e : null;

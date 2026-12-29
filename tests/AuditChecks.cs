@@ -115,6 +115,55 @@ static partial class AuditChecks
         var missing = new Audit(New(), h, h.Plan).Run(true, true);
         Check(missing.Failed == Stage.FirewallBefore && !missing.Reports.Single().Passed, "V1-0709 missing configuration revision");
     }
+    static void InterruptedCommit()
+    {
+        foreach (var legacy in new[] { false, true })
+        {
+            var root = New();
+            var h = new Fixture();
+            var store = new DrillStore(root, h);
+            store.Execute(legacy ? Fault.Core : Fault.Tun, h.Plan, new(h, h.Plan), default);
+            var id = h.LastGuard;
+            string FileOf(string name) => Path.Combine(root, "tun-drills", id.ToString("N"), name);
+            // Simulate a crash after the verified receipt but before the commit marker.
+            File.Delete(FileOf("done"));
+            File.WriteAllBytes(FileOf("runtime.before"), h.RuntimeFile());
+            File.WriteAllText(FileOf("watching"), "");
+            File.WriteAllText(FileOf("watch.lock"), "");
+            if (legacy) File.WriteAllText(FileOf("recovery.json"), """{"success":true,"manual":false,"automatic":false}""");
+            var receipt = File.ReadAllText(FileOf("recovery.json"));
+            var before = h.Restores;
+            Reject(() => store.Watchdog(id, false, TimeSpan.Zero), "3.1 late watchdog cannot replay verified restore");
+            File.WriteAllText(FileOf("recovery.json"), """{"success":true}""");
+            Reject(() => store.Retry(id), "3.1 malformed receipt does not count as legacy verification");
+            File.WriteAllText(FileOf("recovery.json"), receipt);
+            Reject(() => new Journal(root).Available(), "3.1 incomplete commit blocks modifications");
+            using (File.Open(FileOf("watch.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Reject(() => store.Retry(id), "3.1 cannot finalize with active watcher");
+            using (File.Open(FileOf("worker.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Reject(() => store.Retry(id), "3.1 cannot finalize with active worker");
+            h.WatchStatus = WatchState.Unknown;
+            Reject(() => store.Retry(id), "3.1 unknown watch blocks reconciliation");
+            h.WatchStatus = WatchState.Failed;
+            var revision = h.Revision;
+            h.Revision = "mismatch";
+            Reject(() => store.Retry(id), "3.1 revision drift blocks reconciliation");
+            h.Revision = revision;
+            h.Healthy = false;
+            Reject(() => store.Retry(id), "3.1 readback mismatch retains successful receipt");
+            h.Healthy = true;
+            File.WriteAllBytes(FileOf("runtime.before"), [0]);
+            Reject(() => store.Retry(id), "3.1 damaged backup blocks reconciliation");
+            File.WriteAllBytes(FileOf("runtime.before"), h.RuntimeFile());
+            Check(!File.Exists(FileOf("done")) && File.ReadAllText(FileOf("recovery.json")) == receipt,
+                "3.1 rejected attempts preserve recovery evidence");
+            store.Retry(id);
+            new Journal(root).Available();
+            Check(File.Exists(FileOf("done")) && h.Restores == before && !File.Exists(FileOf("runtime.before")),
+                "3.1 torn commit verified without replaying restoration");
+            Reject(() => store.Retry(id), "3.1 completed drill cannot run again");
+        }
+    }
     static void Protocols()
     {
         var h = new Fixture();
@@ -240,6 +289,7 @@ static partial class AuditChecks
     {
         Protocols();
         TunFailures();
+        InterruptedCommit();
         var h = new Fixture();
         var audit = new Audit(New(), h, h.Plan);
         Reject(() => audit.Run(true), "O01 confirmation");

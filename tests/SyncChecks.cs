@@ -144,6 +144,9 @@ static partial class MaintenanceChecks
         await Refuse(() => sync.Publish(source, [Android], link, true, stale), "M06 stale private upload");
         var b = await sync.Publish(source, [Android, Ios], null, true);
         Check(!b.Auto && sync.Global, "N06 defaults");
+        await Refuse(() => sync.Publish(source, [Android], link, true,
+            expectedBindingRevision: Sync.BindingRevision(null)), "3.1 stale unbound approval rejected");
+        Check(api.Writes.Count == 1, "3.1 binding mismatch makes no additional write");
         await sync.AfterRules(default);
         Check(api.Writes.Count == 1, "S24 binding off");
         sync.Authorize(source.Scope, true);
@@ -357,8 +360,33 @@ static partial class MaintenanceChecks
         string program = Path.Combine(home, "NetworkManager.exe");
         File.WriteAllText(program, "previous");
         File.WriteAllText(Path.Combine(local.Root, "user-data"), "retained");
+        var vault = new TokenVault(local.Root);
+        Check(vault.RecallOrNull() == null, "M07 missing token allows optional CLI selection");
+        Reject(() => vault.Remember("bad"), "M07 invalid token rejected before encryption");
+        File.WriteAllBytes(Path.Combine(local.Root, "github-token.dpapi"), [0]);
+        Reject(() => vault.RecallOrNull(), "M07 unreadable saved token does not fall back to another account");
+        vault.Forget();
         var target = new PortableFiles(home, () => true, () => File.ReadAllText(program) == "previous");
-        Reject(() => app.Install(local.Root, "v3.1.0", zip, Sign("v3.1.0"), key.ExportSubjectPublicKeyInfo(), target), "U02 health");
+        try
+        {
+            app.Install(local.Root, "v3.1.0", zip, Sign("v3.1.0"), key.ExportSubjectPublicKeyInfo(), target);
+            throw new Exception("unexpected successful update");
+        }
+        catch (AppRestoredException) { Check(true, "U02 explicitly verified app recovery"); }
+        var bothFail = new PortableFiles(home, () => true, () => false);
+        try
+        {
+            app.Install(local.Root, "v3.1.0", zip, Sign("v3.1.0"), key.ExportSubjectPublicKeyInfo(), bothFail);
+            throw new Exception("expected failed recovery");
+        }
+        catch (InvalidDataException)
+        {
+            var journal = new Journal(local.Root);
+            using var lease = journal.Enter();
+            var pending = journal.Pending("app") ?? throw new Exception("missing recovery marker");
+            Check(true, "U02 second failure retains pending marker without claiming recovery");
+            journal.Recover("app", pending, target);
+        }
         Check(File.ReadAllText(program) == "previous" && new Journal(local.Root).Pending("app") == null &&
             File.ReadAllText(Path.Combine(local.Root, "user-data")) == "retained", "U02 file rollback and data retention");
         var ok = new PortableFiles(home, () => true, () => File.ReadAllText(program) == "synthetic fixture");
@@ -371,9 +399,20 @@ static partial class MaintenanceChecks
         foreach (var bad in new[] { ".local/user-data", "../outside", "not-in-package.txt" })
             Reject(() => ok.Read(bad), "V1-0102 reject unlisted paths");
         using (new Journal(local.Root).Enter()) Reject(() => ok.Package(), "V1-0105 busy export rejected");
+        using (new Journal(local.Root).Enter()) ok.VerifyManifest();
+        Check(true, "U02 installed health checks manifest inside worker lease");
+        var sumsPath = Path.Combine(home, "SHA256SUMS.txt");
+        var originalSums = File.ReadAllBytes(sumsPath);
+        var rows = File.ReadAllLines(sumsPath);
+        rows[0] = rows[1];
+        File.WriteAllLines(sumsPath, rows);
+        Reject(ok.VerifyManifest, "U02 duplicate and missing manifest entry rejected");
+        File.WriteAllBytes(sumsPath, originalSums);
         File.AppendAllText(program, "fixture local change");
+        Reject(ok.VerifyManifest, "U02 installed health detects changed file");
         Reject(() => ok.Package(), "V1-0103 modified payload rejected");
         File.Delete(program);
+        Reject(ok.VerifyManifest, "U02 installed health detects missing file");
         Reject(() => ok.Package(), "V1-0104 missing executable rejected");
     }
 }

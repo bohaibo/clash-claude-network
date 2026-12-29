@@ -23,6 +23,35 @@ internal static class Upgrade
     }
     internal static string KeyHash() => Convert.ToHexString(SHA256.HashData(Key()));
     internal static bool Healthy() => HostProtocol.Live && !Session.Elevated && Key().Length > 0 && Catalog.Load().Count == 149;
+    internal static bool InstalledHealthy()
+    {
+        if (!Healthy()) return false;
+        new PortableFiles(AppContext.BaseDirectory, () => true, () => true).VerifyManifest();
+        return true;
+    }
+
+    internal static string FailureState(Journal journal, bool commitStarted, Exception error)
+    {
+        try
+        {
+            if (journal.Pending("app") != null) return "pending";
+            if (error is AppRestoredException) return "restored";
+            return commitStarted ? "unknown" : "before-write";
+        }
+        catch { return "unknown"; }
+    }
+
+    internal static string FailureMessage(string state) => state switch
+    {
+        "busy" => "仍有另一个程序实例在运行，请关闭所有窗口后重试。",
+        "rejected" => "无法确认主程序来源，已中止更新。",
+        "unavailable" => "无法连接发布源，请检查网络与代理后重试。",
+        "before-write" => "本次更新尚未替换程序文件，请检查日志后重试。",
+        "restored" => "更新失败，已恢复并核对原程序文件。",
+        "pending" => "更新仍待恢复，请保留 .local 目录，重新打开程序并按提示完成恢复。",
+        _ => "无法确认程序文件状态，请保留 .local 目录并检查恢复记录。"
+    };
+
     static string Hash(string path)
     {
         using var f = File.OpenRead(path);
@@ -144,19 +173,13 @@ internal static class Upgrade
                 }
                 else
                 {
-                    window.Fail(state switch
-                    {
-                        "busy" => "仍有另一个程序实例在运行，请关闭所有窗口后重试。",
-                        "rejected" => "无法确认主程序来源，已中止更新。",
-                        "unavailable" => "无法连接发布源，请检查网络与代理后重试。",
-                        _ => "更新未完成，原程序文件未受影响，请稍后重试。"
-                    });
+                    window.Fail(FailureMessage(state));
                 }
             }
             catch (Exception ex)
             {
                 exitCode = 1;
-                window.Fail($"更新过程中发生异常（{ex.GetType().Name}），原程序文件未受影响。");
+                window.Fail($"更新异常（{ex.GetType().Name}）。" + FailureMessage("unknown"));
             }
         };
         app.Run(window);
@@ -174,6 +197,13 @@ internal static class Upgrade
         var local = dir.Parent.FullName;
         var home = dir.Parent.Parent!.FullName;
         Check(home); Check(local); Check(dir.FullName);
+        var journal = new Journal(local);
+        bool commitStarted = false;
+        void Progress(UpdateProgress item)
+        {
+            if (item.Stage == "commit") commitStarted = true;
+            report?.Invoke(item);
+        }
         try
         {
             var main = Path.Combine(home, "NetworkManager.exe");
@@ -228,12 +258,12 @@ internal static class Upgrade
                 check.Kill(); check.WaitForExit(5000); return false;
             }
             var files = new PortableFiles(home, Idle, Health);
-            var journal = new Journal(local);
             using (var lease = journal.Enter())
             {
                 if (journal.Pending("app") is Guid pending)
                 {
                     report?.Invoke(new("recover", "正在恢复上次中断的更新…", 50));
+                    commitStarted = true;
                     journal.Recover("app", pending, files);
                     report?.Invoke(new("done", "中断更新已恢复", 100));
                     WriteResult(local, nonce, "recovered", 0);
@@ -243,15 +273,16 @@ internal static class Upgrade
             }
             using var timer = new CancellationTokenSource(TimeSpan.FromMinutes(6));
             var notice = await new Software(new Downloads(NetworkManager.Core.Integration.WindowsHost.ReadMixedPort()), Program.Version.Split('-')[0])
-                .Background(local, true, Key(), files, timer.Token, report);
+                .Background(local, true, Key(), files, timer.Token, Progress);
             int code = notice.State is "current" or "installed" or "unpublished" ? 0 : 1;
             WriteResult(local, nonce, notice.State, code);
             return (code, notice.State, notice.Tag);
         }
         catch (Exception ex)
         {
-            WriteResult(local, nonce, "failed", 1, ex.GetType().Name + ": " + ex.Message);
-            throw;
+            var state = FailureState(journal, commitStarted, ex);
+            WriteResult(local, nonce, state, 1, ex.GetType().Name);
+            return (1, state, "");
         }
     }
 }

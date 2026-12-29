@@ -299,7 +299,9 @@ internal sealed partial class LiveWorkspace
         groupOn.Click += (_, _) => OnBypassFieldEdited();
         groupList.SelectionChanged += (_, _) => OnBypassGroupSelectionChanged();
         newBtn.Click += (_, _) => CreateNewDraftGroup();
-        discardDraftBtn.Click += (_, _) => LoadGroups();
+        discardDraftBtn.Click += (_, _) => LoadGroups(replace: true);
+        foreach (var field in new[] { appInputBox, domainInputBox, ipInputBox })
+            field.TextChanged += (_, _) => UpdateBypassDirtyUi();
         saveGroupsBtn.Click += async (_, _) => await CommitGroupsAsync();
         disableAllBypassBtn.Click += (_, _) => DisableAllDraftGroups();
         removeGroupBtn.Click += (_, _) => RemoveSelectedDraftGroup();
@@ -373,7 +375,7 @@ internal sealed partial class LiveWorkspace
             try { groupOn.IsChecked = nextEnabled; }
             finally { syncingBypassForm = false; }
         }
-        bypassDirty = true;
+        draft.Dirty = true;
         RefreshDraftListLabels();
         UpdateBypassDirtyUi();
     }
@@ -771,7 +773,7 @@ internal sealed partial class LiveWorkspace
     {
         bypassDirtyBanner.Visibility = bypassDirty ? Visibility.Visible : Visibility.Collapsed;
         saveGroupsBtn.Content = bypassDirty ? "保存并应用全部变更 *" : "保存并应用全部变更";
-        saveGroupsBtn.IsEnabled = !busy && savedGroups != null && bypassDirty;
+        saveGroupsBtn.IsEnabled = !busy && savedGroups != null && bypassDirty && !draft.Conflict;
         disableAllBypassBtn.IsEnabled = !busy && savedGroups != null && draftGroups.Any(g => g.Enabled);
         retryCleanupBtn.Visibility = hasPendingCleanup ? Visibility.Visible : Visibility.Collapsed;
 
@@ -801,40 +803,38 @@ internal sealed partial class LiveWorkspace
         finally { syncingBypassForm = prev; }
     }
 
-    void LoadGroups(string? selectedId = null)
+    void LoadGroups(string? selectedId = null, bool replace = false)
     {
         RefreshPendingCleanupFlag();
-        HideRuleFeedback();
-        appInputBox.Clear();
-        domainInputBox.Clear();
-        ipInputBox.Clear();
-        try
-        {
-            savedGroups = bypass.Load();
-            groupsLoaded = true;
-            draftGroups.Clear();
-            draftGroups.AddRange(savedGroups.Groups);
-            bypassDirty = false;
-            goSyncAfterBypassBtn.Visibility = Visibility.Collapsed;
-            editingIndex = selectedId == null ? (draftGroups.Count > 0 ? 0 : -1) : draftGroups.FindIndex(g => g.Id == selectedId);
-            RefreshDraftListLabels();
-            ShowSelectedGroup(isNew: draftGroups.Count == 0, animate: false);
-            UpdateBypassDirtyUi();
-            groupNotice.Foreground = BrushOf("TextMuted", "#73726B");
-            groupNotice.Text = $"已保存 {savedGroups.Groups.Length} / 30 组，启用 {savedGroups.Groups.Count(g => g.Enabled)} 组。支持一次编辑多个分组后统一保存。";
-        }
+        BypassView disk;
+        try { disk = bypass.Load(); }
         catch
         {
-            savedGroups = null;
-            draftGroups.Clear();
-            editingIndex = -1;
-            bypassDirty = false;
-            RefreshDraftListLabels();
-            ShowSelectedGroup(animate: false);
+            groupsLoaded = false;
+            draft.ReadFailed();
             UpdateBypassDirtyUi();
             groupNotice.Foreground = BrushOf("DangerText", "#B42318");
-            groupNotice.Text = "无法读取直连分组，已保留原文件并停止写入。";
+            groupNotice.Text = "无法读取直连分组，已保留原文件和草稿。请检查文件权限后重试。";
+            return;
         }
+        groupsLoaded = true;
+        if (!draft.Accept(disk, bypassDirty, replace))
+        {
+            UpdateBypassDirtyUi();
+            groupNotice.Foreground = BrushOf("WarningText", "#8A5A00");
+            groupNotice.Text = draft.Conflict
+                ? "磁盘中的分组已变化，草稿已保留。请先核对并复制要保留的内容，再点「放弃改动」载入最新分组。"
+                : "已保留未保存的改动。";
+            return;
+        }
+        HideRuleFeedback();
+        goSyncAfterBypassBtn.Visibility = Visibility.Collapsed;
+        editingIndex = selectedId == null ? (draftGroups.Count > 0 ? 0 : -1) : draftGroups.FindIndex(g => g.Id == selectedId);
+        RefreshDraftListLabels();
+        ShowSelectedGroup(isNew: draftGroups.Count == 0, animate: false);
+        UpdateBypassDirtyUi();
+        groupNotice.Foreground = BrushOf("TextMuted", "#73726B");
+        groupNotice.Text = $"已保存 {disk.Groups.Length} / 30 组，启用 {disk.Groups.Count(g => g.Enabled)} 组。支持一次编辑多个分组后统一保存。";
     }
 
     PrivateGroup? SelectedGroup()
@@ -911,7 +911,7 @@ internal sealed partial class LiveWorkspace
             draftGroups[editingIndex] = updated;
             RefreshDraftListLabels();
         }
-        bypassDirty = true;
+        draft.Dirty = true;
         UpdateBypassDirtyUi();
     }
 
@@ -919,7 +919,7 @@ internal sealed partial class LiveWorkspace
     {
         if (fixture || busy || savedGroups == null || draftGroups.Count == 0) return;
         for (int i = 0; i < draftGroups.Count; i++) draftGroups[i] = draftGroups[i] with { Enabled = false };
-        bypassDirty = true;
+        draft.Dirty = true;
         RefreshDraftListLabels();
         ShowSelectedGroup(isNew: editingIndex < 0, animate: false);
         UpdateBypassDirtyUi();
@@ -933,7 +933,7 @@ internal sealed partial class LiveWorkspace
         string removedName = draftGroups[editingIndex].Name;
         draftGroups.RemoveAt(editingIndex);
         editingIndex = draftGroups.Count > 0 ? Math.Min(editingIndex, draftGroups.Count - 1) : -1;
-        bypassDirty = true;
+        draft.Dirty = true;
         RefreshDraftListLabels();
         ShowSelectedGroup(isNew: editingIndex < 0, animate: true);
         UpdateBypassDirtyUi();
@@ -949,7 +949,7 @@ internal sealed partial class LiveWorkspace
 
     async Task CommitGroupsAsync()
     {
-        if (fixture || busy || savedGroups == null) return;
+        if (fixture || busy || savedGroups == null || draft.Conflict) return;
         if (!FlushPendingRuleInputs(reportError: true))
         {
             groupNotice.Foreground = BrushOf("DangerText", "#B42318");
@@ -1007,8 +1007,9 @@ internal sealed partial class LiveWorkspace
             {
                 await Task.Run(() => bypass.Save(revision, normalized));
             }
-            LoadGroups(keepId);
-            syncLoaded = false;
+            InvalidateSync();
+            LoadGroups(keepId, replace: true);
+            if (draft.Conflict) return;
             if (code == 14)
             {
                 hasPendingCleanup = true;

@@ -88,6 +88,16 @@ public sealed class Evidence(string root)
     public void Start(Guid id, bool simulated)
     {
         Need(id != Guid.Empty && !Directory.Exists(Folder(id)));
+        // Preserve a verified full 3.0.x result before the first quick check replaces its pointer.
+        try
+        {
+            if (!Files.Exists(Files.Child(root, "verification-full.json")) &&
+                Files.Exists(Files.Child(root, "verification.json")) && Latest() is { } prior &&
+                prior.Simulated == simulated && prior.Coverage() == Coverage.Full)
+                Files.Save(Files.Child(root, "verification-full.json"),
+                    new { prior.Id, prior.Simulated, Finished = true, Hash = Digest(prior) }, false);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { /* optional history must not block a fresh run */ }
         Directory.CreateDirectory(Folder(id));
         Files.Save(Files.Child(root, "verification.json"), new { Id = id, Simulated = simulated, Finished = false });
     }
@@ -95,7 +105,13 @@ public sealed class Evidence(string root)
     public void Finish(AuditRun run)
     {
         Files.Save(Files.Child(Folder(run.Id), "result.json"), run, false);
-        Files.Save(Files.Child(root, "verification.json"), new { run.Id, run.Simulated, Finished = true, Hash = Digest(run) });
+        var pointer = new { run.Id, run.Simulated, Finished = true, Hash = Digest(run) };
+        Files.Save(Files.Child(root, "verification.json"), pointer);
+        if (run.Coverage() == Coverage.Full)
+        {
+            try { Files.Save(Files.Child(root, "verification-full.json"), pointer); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* supplemental history only */ }
+        }
     }
     public AuditRun Read(Guid id)
     {
@@ -110,9 +126,18 @@ public sealed class Evidence(string root)
         }
         return run;
     }
-    public AuditRun Latest()
+    public AuditRun Latest() => FromPointer("verification.json");
+    public AuditRun? LatestFull()
     {
-        var pointer = Files.Read(Files.Child(root, "verification.json"));
+        var path = Files.Child(root, "verification-full.json");
+        if (!Files.Exists(path)) return null;
+        var run = FromPointer("verification-full.json");
+        Need(run.Coverage() == Coverage.Full);
+        return run;
+    }
+    AuditRun FromPointer(string file)
+    {
+        var pointer = Files.Read(Files.Child(root, file));
         Need(pointer["Finished"]?.GetValue<bool>() == true, "未完成验收");
         var run = Read(pointer["Id"]!.GetValue<Guid>());
         Need(Digest(run) == pointer.Str("Hash") && pointer["Simulated"]?.GetValue<bool>() == run.Simulated);

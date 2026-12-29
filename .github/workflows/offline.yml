@@ -31,7 +31,7 @@ jobs:
             $ec.Dispose()
           }
           try {
-            & ./tests/RunStandardUser.ps1 -ScriptPath ./build.ps1 -ScriptArgs @('-NoRestore', '-Live', '-ReleasePublicKey', $keyPath, '-KeepWork')
+            & ./tests/RunStandardUser.ps1 -ScriptPath ./build.ps1 -ScriptArgs @('-NoRestore', '-Live', '-ReleasePublicKey', $keyPath, '-KeepWork', '-RequireCredentialCheck')
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
@@ -48,7 +48,9 @@ jobs:
           path: |
             .local/builds/**/native.log
             .local/builds/**/core.log
+            .local/builds/**/credential.log
             .local/builds/**/report.json
             .local/builds/**/window-failure.json
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

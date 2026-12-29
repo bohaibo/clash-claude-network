@@ -31,7 +31,7 @@ internal static class Program
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
             .FirstOrDefault()?.InformationalVersion;
         var trimmed = raw?.Split('+')[0].Trim();
-        return string.IsNullOrEmpty(trimmed) ? "3.0.10" : trimmed;
+        return string.IsNullOrEmpty(trimmed) ? "3.1.0" : trimmed;
     }
 
     internal static string FormatFailure(Exception error)
@@ -114,7 +114,7 @@ internal static class Program
             if (args is ["--menu"]) return ConsoleMenu();
             if (HostProtocol.Live)
             {
-                if (args is ["--installed-health"]) return Upgrade.Healthy()?0:1;
+                if (args is ["--installed-health"]) return Upgrade.InstalledHealthy() ? 0 : 1;
             if (args is ["--install-worker",var nonce,var process,var started,"--ui"] && int.TryParse(process,out int uiWorker) && long.TryParse(started,out long uiBirth))
                     return Upgrade.InstallWithUi(nonce,new(uiWorker,uiBirth));
             if (args is ["--install-worker",var nonce2,var process2,var started2] && int.TryParse(process2,out int worker2) && long.TryParse(started2,out long birth2))

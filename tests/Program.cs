@@ -1,6 +1,7 @@
 using NetworkManager.Core;
 using System.Text;
 
+if (args is ["--credential-fixture"]) return CredentialChecks.Run();
 if (args is ["--private-fixture"])
 {
     const string password="sample password 🔒";

@@ -244,11 +244,7 @@ internal sealed partial class LiveWorkspace
         {
             int code = await LiveActions.Execute(8, "", "", _ => ConfirmDialog("立即检查并更新本机国内分流规则？"), owner: owner, dock: dock, reviewConfirm: ConfirmDialog);
             try { await RefreshManualAsync(); } catch { }
-            if (code is 0 or 6)
-            {
-                InvalidatePages();
-                await acceptanceView.Refresh(true);
-            }
+            if (code is 0 or 6) InvalidatePages();
             rulesNotice.Text = LiveActions.Result(code);
             AppDialog.Info(owner, LiveActions.Result(code), "分流规则更新", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }
@@ -289,11 +285,7 @@ internal sealed partial class LiveWorkspace
         {
             int code = await LiveActions.Execute(8, pending.Value.Id, "", _ => true, owner: owner, dock: dock);
             try { await RefreshManualAsync(); } catch { }
-            if (code is 0 or 6)
-            {
-                InvalidatePages();
-                await acceptanceView.Refresh(true);
-            }
+            if (code is 0 or 6) InvalidatePages();
             rulesNotice.Text = LiveActions.Result(code);
             AppDialog.Info(owner, LiveActions.Result(code), "分流规则更新", code == 0 ? DialogTone.Success : code == 3 ? DialogTone.Info : DialogTone.Warning);
         }

@@ -221,7 +221,8 @@ internal sealed partial class LiveWorkspace
         if (manual) ShowUpdateInlineProgress("正在连接官方发布源…", "检查 GitHub 最新稳定版及发行签名信息", percent: null, running: true);
         try
         {
-            var value = await new Software(new Downloads(HostProtocol.Live ? WindowsHost.ReadMixedPort() : null), Program.Version.Split('-')[0]).Check(default);
+            var value = await Task.Run(() => new Software(new Downloads(HostProtocol.Live ? WindowsHost.ReadMixedPort() : null),
+                Program.Version.Split('-')[0]).Check(default));
             bool available = value.State == "available" &&
                 Regex.IsMatch(value.Tag, @"\Av?[0-9]+\.[0-9]+\.[0-9]+\z") &&
                 value.Url == "https://github.com/" + Software.Repository + "/releases/tag/" + value.Tag;

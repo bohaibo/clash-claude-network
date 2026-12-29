@@ -200,10 +200,19 @@ public sealed class TokenVault(string root)
         {
             if (!Files.Exists(PathName)) return null;
             var bytes = ProtectedData.Unprotect(File.ReadAllBytes(PathName), Context, DataProtectionScope.CurrentUser);
-            try { string value = Encoding.UTF8.GetString(bytes).Trim(); return value.Length == 0 ? null : value; }
+            try
+            {
+                string value = Encoding.UTF8.GetString(bytes).Trim();
+                Need(value.Length is >= 20 and <= 400 && value.All(c => !char.IsControl(c) && !char.IsWhiteSpace(c)));
+                return value;
+            }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
-        catch { return null; }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            // An unreadable stored credential must not silently select a different CLI account.
+            throw new InvalidDataException("本机 GitHub Token 无法读取或解密，请重新保存或清除后重试。", e);
+        }
     }
     public void Forget()
     {

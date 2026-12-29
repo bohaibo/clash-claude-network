@@ -1,10 +1,19 @@
-# 网络配置中心（v3.0.10）
+# 网络配置中心（v3.1.0）
 
 配合 **Clash Verge Rev** 使用的 Windows 11 桌面小工具，帮你把这台电脑的 **固定海外节点分流、防漏流防火墙、关闭 IPv6、地区与时区匹配、浏览器 WebRTC 防护** 一次性配好。同时支持随时 **一键还原** 和 **导出配置给手机/另一台电脑**。
 
 > **使用范围说明**：仅支持 Windows 11 64 位。本工具不安装或登录 Claude，不管理账号或浏览器指纹。
 
 ---
+
+## v3.1.0 的变化
+
+- **演练中断后可以核实收尾。** 若恢复结果已成功写入、完成标记尚未落盘，继续处理时会核对看护与工作进程、安装归属、配置版本、备份和运行状态。核对通过后补记完成，不重复执行恢复。证据不完整时保留原记录和保护，请勿删除标记或替换首次恢复点。
+- **同步目标随配置切换。** 变更配置或绑定、解除绑定、读取失败时，会清空旧地址、候选列表和明文分享选项。确认框列出配置、脱敏目标、文件与自动同步选择。上传前再次核对配置与绑定。已保存的 Token 无法解密时会停止操作，避免自动切换到其他账号。
+- **直连草稿保留在当前窗口。** 切换页面、刷新规则和读取失败时保留未保存输入。检测到磁盘版本变化时会阻止覆盖。请先复制需要保留的修改，再选择放弃改动、重新载入并核对。草稿不会写入临时明文文件。
+- **首页与验收详情共用判定。** 关键状态缺失或读取超时会显示待核实。快速连通性检查单独显示结果和上一次完整验收记录。超过 24 小时、配置变化或版本不匹配的历史通过记录不算当前验收通过。
+- **减少重复读取。** 合并重叠的首页刷新，按需加载配置来源和状态对比。网卡与防火墙摘要的 5 秒限时同时覆盖进程退出和标准输出读取。
+- **升级结果更明确。** 更新失败会区分尚未替换、恢复已核实、仍待恢复和无法确认。出现未完成记录时保留整个程序目录和同目录的 .local。
 
 ## 小白 4 步快速上手
 
@@ -14,7 +23,7 @@
 3. 已经在 Clash Verge Rev 中导入了你的订阅，并且能看到可用的海外节点。
 
 ### 第 1 步：下载并解压正式版
-- 从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 下载 **`NetworkManager-3.0.10-win-x64.zip`**（注意：**不要下载**名字里带 `-preview` 的离线预览包）。
+- 发布后，从 [GitHub Releases](https://github.com/bohaibo/clash-claude-network/releases/latest) 选择对应的正式包，例如 **`NetworkManager-3.1.0-win-x64.zip`**（注意：**不要下载**名字里带 `-preview` 的离线预览包）。
 - 把压缩包**完整解压**到一个独立的、**不带版本号的固定普通文件夹**，例如 `D:\NetworkManager`。不要直接双击压缩包里的程序运行，也不要把软件放进代码仓库目录里。
 
 ### 第 2 步：普通权限双击打开
@@ -77,7 +86,7 @@
 - `NetworkManager.exe`：打开图形界面（单实例，普通权限）
 - `NetworkManager.exe --menu`：控制台交互菜单
 - `NetworkManager.exe --self-check`：运行本机自检（不影响系统网络）
-- `NetworkManager.exe --installed-health`：核对已安装目录与程序完整性
+- `NetworkManager.exe --installed-health`：正式版在已初始化的目录中核对运行模式、普通权限、内嵌公钥、功能索引和 SHA256SUMS.txt 中的 9 个必需文件。此检查只验证清单一致性。发行来源由升级时的独立 ECDSA 签名验证。
 
 ### 本地开发与离线测试
 构建环境需要 Windows 11 x64、PowerShell 7.2+ 与 .NET 10 SDK（本项目不修改系统环境或安装全局运行时依赖）：
@@ -92,6 +101,20 @@ pwsh -NoProfile -File build.ps1 -NoRestore
 # 正式本机版构建（需提供 P-256 SPKI DER 发行公钥）
 pwsh -NoProfile -File build.ps1 -NoRestore -Live -ReleasePublicKey .local/release-identity/release.der
 ```
+
+### v3.1.0 离线验收
+
+| 检查入口 | 离线回归场景 |
+| --- | --- |
+| AuditChecks 与 DiagnosticChecks | 新旧成功记录中断、重复进入、看护占用、备份损坏、状态未知、失败的快速检查、保留完整验收历史 |
+| SyncChecks | 同步目标被替换、凭据不可读、升级恢复再次失败、缺失或篡改文件、重复清单行 |
+| IntegrationChecks | 仅读取固定输出的子进程、输出流未结束时超时返回 |
+| WorkspaceChecks 与 DeviceChecks | 离屏页面刷新、直连草稿冲突、绑定切换、明文授权清除、升级提示与模拟凭据回填 |
+| CredentialChecks | 使用虚构值独立验证 Windows 当前用户加密、密码和 Token 存取及清理 |
+
+构建报告中的 CredentialCheck 为 unavailable 时，本机 DPAPI 接口不可用，凭据集成仍待验证。加密能力可用后的凭据存取失败会直接导致构建失败。可在构建时加 -RequireCredentialCheck 要求加密集成检查也必须通过。正式版 CI 使用此选项。界面检查使用模拟凭据，产品始终使用当前用户加密。
+
+测试日志和离屏截图位于忽略的 .local/builds 下，使用 -KeepWork 可保留工作目录。通过打包检查后，正式包、摘要和按版本命名的报告位于 .local/releases，预览包在其 preview 子目录。打包不会生成发行签名，也不会上传任何文件。
 
 ### 仓库与目录结构
 - `src/Core/`：配置生成与校验、快照恢复与看护、Windows 集成、规则更新与同步、验收与诊断核心
